@@ -71,7 +71,8 @@ class RetentionTests(TestCase):
         try:
             self.assertEqual(b"".join(response.streaming_content), content)
         finally:
-            response.close()
+            for closer in getattr(response, "_resource_closers", []):
+                closer()
 
     def test_expiration_boundary_is_inclusive_and_matches_queryset(self):
         before = self.make_job(age=2 - 1 / 3600)
