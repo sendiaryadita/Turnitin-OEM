@@ -1,0 +1,37 @@
+# Local secrets and runtime data
+**/.env
+**/.env.*
+!**/.env.example
+**/*.key
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.sqlite3.backup
+**/media/
+**/reports/
+**/.candidate-snapshots/
+
+# Rebuildable dependencies and output
+**/venv/
+**/.venv/
+**/node_modules/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/dist/
+**/staticfiles/
+**/*.log
+**/*.tmp
+**/*.bak*
+**/.coverage
+**/coverage/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.vite/
+output/
+AntiKopas/output/
+
+# Local model checkpoints remain provisioned outside Git during deployment
+AntiKopas/models/
+
+# Rendered inspection artifacts; keep the example PDF
+AntiKopas/output/pdf/*.png

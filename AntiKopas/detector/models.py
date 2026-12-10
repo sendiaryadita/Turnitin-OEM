@@ -74,6 +74,7 @@ class AnalysisJob(models.Model):
         on_delete=models.CASCADE,
         related_name="analyses",
     )
+    exclude_quotes = models.BooleanField(default=True)
     status = models.CharField(
         max_length=20,
         choices=Status.choices,

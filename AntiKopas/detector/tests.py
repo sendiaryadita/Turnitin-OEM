@@ -96,6 +96,49 @@ class BackendApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertTrue(User.objects.filter(username="new_api_user").exists())
 
+    def test_registration_reports_duplicate_username(self):
+        response = self.client.post("/api/auth/register/", {
+            "username": "API_TEST_USER",
+            "password": "StrongNewPassword2026",
+            "password_confirm": "StrongNewPassword2026",
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Username sudah digunakan", response.json()["message"])
+
+    def test_registration_rejects_missing_password_requirements(self):
+        cases = [
+            ("Aa1aaaa", "minimal 8 karakter"),
+            ("lowercasepass2468", "huruf besar"),
+            ("UPPERCASEPASS2468", "huruf kecil"),
+            ("MixedCaseNoDigits", "angka"),
+        ]
+        for password, expected in cases:
+            with self.subTest(password=password):
+                response = self.client.post("/api/auth/register/", {
+                    "username": "new_api_user",
+                    "password": password,
+                    "password_confirm": password,
+                })
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(expected, " ".join(response.json()["message"]))
+        self.assertFalse(User.objects.filter(username="new_api_user").exists())
+
+    def test_registration_rejects_mismatch_and_invalid_username(self):
+        mismatch = self.client.post("/api/auth/register/", {
+            "username": "new_api_user",
+            "password": "StrongNewPassword2026",
+            "password_confirm": "DifferentPassword2026",
+        })
+        self.assertEqual(mismatch.status_code, 400)
+        self.assertIn("tidak cocok", mismatch.json()["message"])
+        invalid = self.client.post("/api/auth/register/", {
+            "username": "invalid username",
+            "password": "StrongNewPassword2026",
+            "password_confirm": "StrongNewPassword2026",
+        })
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("Username hanya", invalid.json()["message"])
+
     def test_analysis_requires_authentication(self):
         response = self.client.get("/api/analyses/")
         self.assertEqual(response.status_code, 401)
@@ -120,6 +163,13 @@ class BackendApiTests(TestCase):
         response = self.client.post("/api/detect/", {})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["message"], "title wajib dikirim")
+
+    def test_detect_rejects_invalid_quote_setting(self):
+        self.authenticate()
+        response = self.client.post("/api/detect/", {"title": "Uji", "exclude_quotes": "maybe"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("exclude_quotes", response.json()["message"])
+        self.assertFalse(AnalysisJob.objects.exists())
 
     def test_detect_rejects_unsupported_file_extension(self):
         self.authenticate()
@@ -184,6 +234,21 @@ class BackendApiTests(TestCase):
         self.assertEqual(listing.status_code, 200)
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.json()["id"], job.id)
+        self.assertTrue(listing.json()["results"][0]["exclude_quotes"])
+        self.assertTrue(detail.json()["analysis"]["exclude_quotes"])
+
+    def test_analysis_history_keeps_included_quote_setting(self):
+        self.authenticate()
+        document = Document.objects.create(
+            uploaded_by=self.user, title="Kutipan disertakan",
+            original_file=ContentFile(b"uji", name="uji.txt"),
+            file_type="text/plain", file_size=3,
+        )
+        job = AnalysisJob.objects.create(document=document, exclude_quotes=False)
+        listing = self.client.get("/api/analyses/")
+        detail = self.client.get(f"/api/analyses/{job.id}/")
+        self.assertFalse(listing.json()["results"][0]["exclude_quotes"])
+        self.assertFalse(detail.json()["analysis"]["exclude_quotes"])
 
     def test_analysis_can_be_deleted(self):
         self.authenticate()
@@ -390,7 +455,7 @@ class BackendApiTests(TestCase):
                     "application/pdf",
                 )
                 self.assertIn(
-                    f'filename="antikopas_laporan-pribadi_AK-{job.pk}.pdf"',
+                    'filename="AntiKopas_Laporan_laporan_pribadi.pdf"',
                     allowed_response["Content-Disposition"],
                 )
 
@@ -400,7 +465,7 @@ class BackendApiTests(TestCase):
                 document.save(update_fields=["title", "original_file"])
                 fallback_response = owner_client.get(report_url)
                 self.assertIn(
-                    f'filename="antikopas_artikel-asli_AK-{job.pk}.pdf"',
+                    'filename="AntiKopas_Laporan_artikel_asli.pdf"',
                     fallback_response["Content-Disposition"],
                 )
 
@@ -435,6 +500,12 @@ class BackendApiTests(TestCase):
         response = admin_client.get("/admin/")
 
         self.assertEqual(response.status_code, 200)
+        from django.conf import settings
+        from django.contrib import admin
+
+        self.assertEqual(admin.site.site_url, settings.FRONTEND_URL)
+        self.assertContains(response, f'href="{settings.FRONTEND_URL}"', count=2)
+        self.assertNotContains(response, 'href="http://127.0.0.1:8000/"')
 
     # ==================================================
     # PENGUJIAN IDENTITAS DAN ROLE PENGGUNA

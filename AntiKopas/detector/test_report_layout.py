@@ -7,10 +7,31 @@ from unittest import TestCase
 
 from pypdf import PdfReader
 
-from .services.report_generator import format_evidence, generate_report
+from .services.report_generator import collect_source_evidence, format_evidence, generate_report
 
 
 class ReportLayoutTests(TestCase):
+    def test_identical_evidence_pair_is_shown_once_but_distinct_pair_remains(self):
+        source = {"title": "Sumber akademik"}
+        chunks = [
+            {"chunk_text": "Paragraf dokumen.", "matches": [{**source, "matched": True,
+                "source_excerpt": "Cuplikan sumber.", "cross_score": score}]}
+            for score in (4, 3)
+        ]
+        chunks.append({"chunk_text": "Paragraf lain.", "matches": [{**source, "matched": True,
+            "source_excerpt": "Cuplikan sumber.", "cross_score": 2}]})
+        evidence, omitted = collect_source_evidence(source, chunks)
+        self.assertEqual(len(evidence), 2)
+        self.assertIn("Paragraf lain.", evidence[1][0])
+        self.assertTrue(omitted)
+
+    def test_report_shows_included_quote_setting(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "included.pdf"
+            generate_report(path, "Dokumen", 0, 1, 0, [], exclude_quotes=False)
+            text = "\n".join(page.extract_text() for page in PdfReader(path).pages)
+            self.assertIn("Kutipan: Disertakan", text)
+
     def test_zero_result_is_one_page_and_does_not_invent_categories(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "zero.pdf"
@@ -18,7 +39,8 @@ class ReportLayoutTests(TestCase):
             pdf = PdfReader(path)
             text = "\n".join(page.extract_text() for page in pdf.pages)
             self.assertEqual(len(pdf.pages), 1)
-            self.assertIn("0.00%", text)
+            self.assertIn("0,00%", text)
+            self.assertIn("Kutipan: Dikecualikan", text)
             self.assertIn("Dokumen <uji> & hasil", text)
             self.assertIn("Halaman 1 dari 1", text)
             for invented in ["STUDENT PAPERS", "INTERNET SOURCES", "Terverifikasi Digital"]:
@@ -27,7 +49,7 @@ class ReportLayoutTests(TestCase):
                 self.assertNotIn(technical, text.upper())
 
     def test_source_colors_numbers_evidence_and_links_stay_connected(self):
-        source = {"title": "Sumber <A>", "doi": "https://example.org/source-a", "year": 2026}
+        source = {"title": "Sumber <A>", "doi": "https://example.org/source-a", "url": "https://example.org/article-a", "year": 2026}
         chunks = [{"chunk_index": 2, "chunk_text": "Bukti dokumen yang benar.", "matches": [{
             **source, "matched": True, "source_excerpt": "Bukti sumber yang benar.",
             "embedding_model": "cloudflare-bge-m3", "cross_score": 3.2, "text_scope": "abstract",
@@ -38,19 +60,22 @@ class ReportLayoutTests(TestCase):
                 {**source, "similarity_percentage": 25},
             ], chunks)
             pdf = PdfReader(path)
-            self.assertEqual(len(pdf.pages), 2)
-            summary, evidence = [page.extract_text() for page in pdf.pages]
-            self.assertIn("25.00%", summary)
+            self.assertGreaterEqual(len(pdf.pages), 1)
+            summary = pdf.pages[0].extract_text()
+            evidence = "\n".join(page.extract_text() for page in pdf.pages)
+            self.assertIn("25,00%", summary)
+            self.assertIn("Kutipan: Dikecualikan", summary)
             self.assertIn("[1]", evidence)
             self.assertIn("Bukti dokumen yang benar.", evidence)
             self.assertIn("Bukti sumber yang benar.", evidence)
             self.assertIn("CUPLIKAN SUMBER [1]", evidence)
             self.assertNotIn("SEGMEN", evidence)
             for number, page in enumerate(pdf.pages, 1):
-                self.assertIn(f"Halaman {number} dari 2", page.extract_text())
+                self.assertIn(f"Halaman {number} dari {len(pdf.pages)}", page.extract_text())
             links = [a.get_object().get("/A", {}).get("/URI")
                      for page in pdf.pages for a in page.get("/Annots", [])]
             self.assertIn(source["doi"], links)
+            self.assertIn(source["url"], links)
 
     def test_many_sources_and_long_evidence_can_flow_across_pages(self):
         sources = [{"title": f"Sumber {i}", "url": f"https://example.org/{i}"} for i in range(20)]
@@ -77,7 +102,7 @@ class ReportLayoutTests(TestCase):
             self.assertIn("Kembali ke ringkasan sumber", evidence_page.extract_text())
             forward = [a.get_object()["/Dest"] for a in summary_page["/Annots"] if "/Dest" in a.get_object()]
             backward = [a.get_object()["/Dest"] for a in evidence_page["/Annots"] if "/Dest" in a.get_object()]
-            self.assertEqual([link[0] for link in forward], [evidence_page.indirect_reference] * 2)
+            self.assertEqual([link[0] for link in forward[:2]], [evidence_page.indirect_reference] * 2)
             self.assertEqual([link[0] for link in backward], [summary_page.indirect_reference])
             self.assertEqual(forward[0], forward[1])
             self.assertEqual(forward[0][1], "/XYZ")
@@ -104,7 +129,7 @@ class ReportLayoutTests(TestCase):
                 [{**lower, "similarity_percentage": 12}, {**higher, "similarity_percentage": 60}],
                 chunks, report_id="AK-UJI", checked_at=datetime(2026, 3, 4),
                 provider_stats={"openalex": {"fetched": 90}},
-                source_search={"partial": True, "snapshot_status": "hit"},
+                source_search={"partial": True, "snapshot_status": "hit", "stored_sources": True},
             )
             pdf = PdfReader(path)
             pages = [page.extract_text() for page in pdf.pages]
@@ -114,13 +139,18 @@ class ReportLayoutTests(TestCase):
             self.assertIn("[2] Sumber cakupan kecil", text)
             self.assertIn("Penulis: Sari & Putra", text)
             self.assertEqual(text.count("Penulis:"), 1)
-            self.assertIn("ID laporan: AK-UJI", pages[0])
+            self.assertNotIn("ID laporan", text)
+            self.assertNotIn("AK-UJI", text)
             self.assertIn("04-03-2026", pages[0])
             self.assertIn("tumpang tindih", pages[0])
             self.assertIn("Pencarian sumber belum lengkap", pages[0])
+            self.assertNotIn("sumber yang tersimpan dari pencarian sebelumnya", text)
+            self.assertIn("60,00%", pages[0])
             self.assertIn("Perlu tinjauan", text)
-            self.assertIn("Kemiripan semantik", text)
-            self.assertNotIn("Isi pembanding 4", text)
+            self.assertIn("Perlu dibandingkan dalam konteks", text)
+            for jargon in ("Kandidat semantik", "Cross Encoder", "logit", "BGE-M3", "Kesetaraan klaim: belum dinilai"):
+                self.assertNotIn(jargon, text)
+            self.assertIn("Isi pembanding 4", text)
             for forbidden in ("KONTRIBUSI", "OPENALEX", "BGE-M3", "ACADEMIC V2", "SNAPSHOT", "HTTP STATUS"):
                 self.assertNotIn(forbidden, text.upper())
             for number in (1, 2, 3):

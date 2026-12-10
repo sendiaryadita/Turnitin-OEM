@@ -104,10 +104,11 @@ export const api = {
 
   getReport: (url) => downloadReport(url),
 
-  detect: (title, file) => {
+  detect: (title, file, excludeQuotes = true) => {
     const body = new FormData()
     body.append('title', title)
     body.append('file', file)
+    body.append('exclude_quotes', String(excludeQuotes))
 
     return request('/detect/', {
       method: 'POST',

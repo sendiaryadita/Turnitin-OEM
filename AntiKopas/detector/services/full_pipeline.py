@@ -24,6 +24,7 @@ from .academic_search_cache import AcademicSearchError, search_cache_key
 from .academic_providers import AcademicProviderManager
 from .candidate_snapshot_store import read_candidate_snapshot, write_candidate_snapshot
 from .cloudflare_embeddings import CloudflareBGEEmbedding
+from .structural_text import strip_structural_headings
 
 from .document_analyzer import chunk_text
 from .openalex import (
@@ -67,6 +68,7 @@ MAX_FULLTEXT_PDF_ATTEMPTS = 2
 MAX_MATCHED_SOURCES = 20
 
 MAX_SOURCE_PAIRS_PER_CHUNK = 6
+MAX_PASSAGES_PER_SOURCE = 3
 MAX_MATCHES_PER_CHUNK = 2
 
 MAX_TOKENS_PER_PASSAGE = 170
@@ -77,7 +79,9 @@ CROSS_MAX_LENGTH = 512
 BATCH_SIZE = 16
 
 MIN_EMBEDDING_SCORE = 0.65
-CROSS_THRESHOLD = 2.3541
+# No checkpoint has a validated operating threshold on the academic fixtures.
+# Cross Encoder logits are ranking evidence only, never a binary claim decision.
+CROSS_THRESHOLD = None
 
 MIN_SOURCE_MATCHED_CHUNKS = 2
 MIN_SOURCE_COVERAGE = 0.05
@@ -181,7 +185,7 @@ def build_embedding_progress_callback(
 
 if not CROSS_ENCODER_MODEL.is_dir():
     raise FileNotFoundError(
-        "Model Academic V2 tidak ditemukan: "
+        "Model Academic V3 tidak ditemukan: "
         + str(CROSS_ENCODER_MODEL)
     )
 
@@ -189,7 +193,7 @@ print("[AntiKopas] Mengaktifkan Cloudflare BGE-M3...")
 
 embedding_model = CloudflareBGEEmbedding()
 
-print("[AntiKopas] Loading Academic V2...")
+print("[AntiKopas] Loading Academic V3...")
 
 cross_encoder = CrossEncoder(
     str(CROSS_ENCODER_MODEL),
@@ -197,7 +201,7 @@ cross_encoder = CrossEncoder(
     max_length=CROSS_MAX_LENGTH,
 )
 
-print("[AntiKopas] Model aktif: Academic V2")
+print("[AntiKopas] Model aktif: Academic V3")
 
 
 # ==================================================
@@ -720,20 +724,43 @@ def build_document_chunks(text):
 
 
 # ==================================================
-# 8. VALIDASI KANDIDAT UNTUK ACADEMIC V2
+# 8. VALIDASI KANDIDAT UNTUK ACADEMIC V3
 # ==================================================
+
+def select_passage_candidates(scores, passage_source_indices, selected_sources, source_keys):
+    """Return several BGE passages per source for independent CE ranking."""
+    passages_by_source = defaultdict(list)
+    for passage_index, source_index in enumerate(passage_source_indices):
+        if source_index not in selected_sources:
+            continue
+        score = float(scores[passage_index])
+        if math.isfinite(score) and score >= MIN_EMBEDDING_SCORE:
+            passages_by_source[source_index].append((score, passage_index))
+
+    source_order = sorted(
+        passages_by_source,
+        key=lambda index: (-max(score for score, _ in passages_by_source[index]), source_keys[index]),
+    )[:MAX_SOURCE_PAIRS_PER_CHUNK]
+    return [
+        (source_index, score, passage_index)
+        for source_index in source_order
+        for score, passage_index in sorted(
+            passages_by_source[source_index], key=lambda item: (-item[0], item[1])
+        )[:MAX_PASSAGES_PER_SOURCE]
+    ]
+
 
 def validate_pair_evidence(
     uploaded_chunk,
     source_excerpt,
 ):
     """
-    Mempersiapkan pasangan untuk Academic V2.
+    Mempersiapkan pasangan untuk Academic V3.
 
     Tidak menggunakan daftar topik manual.
 
     BGE-M3 memilih kandidat berdasarkan semantik.
-    Academic V2 menentukan kecocokan final.
+    Academic V3 memberi logit untuk urutan tinjauan, bukan keputusan klaim.
 
     accepted=True hanya berarti pasangan boleh
     diperiksa oleh CrossEncoder, bukan sudah cocok.
@@ -969,19 +996,6 @@ def collect_sources(
         )
 
     failed = any(counts["query_failures"] for counts in provider_stats.values())
-    if (failed or deferred_queries) and snapshot_key:
-        saved = read_candidate_snapshot(snapshot_key)
-        if saved and saved.can_fallback():
-            saved.stats["snapshot_status"] = "stale_on_error"
-            logger.warning(
-                "[Sumber akademik] snapshot=stale_on_error candidates=%d query_failures=%s",
-                len(saved.sources), {provider: counts["query_failures"] for provider, counts in provider_stats.items()},
-            )
-            report_pipeline_progress(
-                progress_callback, 27, "Mencari sumber akademik", "Menggunakan sumber tersimpan.",
-            )
-            return saved.sources, saved.stats
-
     if failed:
         raise AcademicSearchError("Pencarian sumber akademik gagal.")
 
@@ -1160,7 +1174,7 @@ def empty_results(chunks, diagnostic_code="", diagnostic_message="", *, provider
 
 def audit_similarity_evidence(document_text, source_text):
     """
-    Audit pendukung untuk pasangan yang lolos Academic V2.
+    Audit pendukung untuk pasangan yang dinilai Academic V3.
 
     Tidak menentukan matched True/False.
     Tidak mengubah skor model atau similarity index.
@@ -1214,6 +1228,17 @@ def audit_similarity_evidence(document_text, source_text):
         len(shared_terms) / denominator
     )
 
+    # Heuristic flags are prompts for a person, not automated claim judgments.
+    number_pattern = r"(?<!\w)\d+(?:[.,]\d+)?%?(?!\w)"
+    document_numbers = set(re.findall(number_pattern, str(document_text or "")))
+    source_numbers = set(re.findall(number_pattern, str(source_text or "")))
+    negations = {"tidak", "bukan", "tanpa", "no", "not", "never"}
+    conflicts = []
+    if document_numbers and source_numbers and document_numbers != source_numbers:
+        conflicts.append("angka")
+    if bool(set(document_words) & negations) != bool(set(source_words) & negations):
+        conflicts.append("negasi")
+
     return {
         "shared_word_count": len(shared_terms),
         "lexical_coverage": round(
@@ -1223,7 +1248,15 @@ def audit_similarity_evidence(document_text, source_text):
             " ".join(phrase)
             for phrase in sorted(shared_trigrams)[:5]
         ],
-        "review_suggested": not bool(shared_trigrams),
+        "claim_equivalence": "belum_dinilai",
+        "claim_conflicts": conflicts,
+        "claim_review_dimensions": {
+            dimension: ("indikasi_konflik" if dimension in conflicts else "belum_dinilai")
+            for dimension in (
+                "angka", "negasi", "populasi", "objek", "outcome", "arah_efek", "cakupan"
+            )
+        },
+        "review_suggested": bool(conflicts) or not bool(shared_trigrams),
     }
 
 def analyze_with_openalex(
@@ -1239,7 +1272,7 @@ def analyze_with_openalex(
 
     print()
     print("====================================")
-    print("ANTIKOPAS - ACADEMIC V2 STEP 3")
+    print("ANTIKOPAS - ACADEMIC V3")
     print("====================================")
 
     if not str(document_text or "").strip():
@@ -1254,9 +1287,10 @@ def analyze_with_openalex(
 
     preprocessing_started = time.perf_counter()
 
-    clean_text = remove_references(
-        document_text
+    narrative_text, removed_headings = strip_structural_headings(
+        document_text, title=document_title,
     )
+    clean_text = remove_references(narrative_text)
 
     original_chunks = [
         str(chunk).strip()
@@ -1405,9 +1439,10 @@ def analyze_with_openalex(
     for source_index, source in enumerate(
         literature
     ):
-        passages = split_short_passages(
-            source.get("text", "")
+        source_narrative, _ = strip_structural_headings(
+            source.get("text", ""), title=source.get("title"),
         )
+        passages = split_short_passages(source_narrative)
 
         for passage in passages:
             source_passages.append(passage)
@@ -1675,9 +1710,10 @@ def analyze_with_openalex(
 
         for source_index, source in enumerate(literature):
 
-            passages = split_short_passages(
-                source.get("text", "")
+            source_narrative, _ = strip_structural_headings(
+                source.get("text", ""), title=source.get("title"),
             )
+            passages = split_short_passages(source_narrative)
 
             for passage in passages:
                 source_passages.append(passage)
@@ -1759,7 +1795,7 @@ def analyze_with_openalex(
         len(selected_sources),
     )
 
-    # G. PILIH PASANGAN BGE-M3 UNTUK ACADEMIC V2
+    # G. PILIH PASANGAN BGE-M3 UNTUK ACADEMIC V3
 
     pairs = []
     locations = []
@@ -1779,56 +1815,14 @@ def analyze_with_openalex(
             < MIN_EVIDENCE_TOKENS
         ):
             skipped_short += 1
-            pair_fraction = (chunk_index + 1) / max(1, len(chunks))
-            report_pipeline_progress(
-                progress_callback,
-                73 + (6 * pair_fraction),
-                "Menyiapkan pemeriksaan kemiripan",
-                f"Menyiapkan bagian dokumen {chunk_index + 1} dari {len(chunks)}.",
-            )
-            continue
+            # Bagian pendek tetap dapat memuat klaim yang relevan.
 
-        strongest_sources = {}
+        selected_passages = select_passage_candidates(
+            similarity_matrix[chunk_index], passage_source_indices,
+            selected_sources, source_keys,
+        )
 
-        for passage_index, source_index in enumerate(
-            passage_source_indices
-        ):
-            if source_index not in selected_sources:
-                continue
-
-            embedding_score = float(
-                similarity_matrix[
-                    chunk_index,
-                    passage_index,
-                ]
-            )
-
-            if not math.isfinite(embedding_score):
-                continue
-
-            if embedding_score < MIN_EMBEDDING_SCORE:
-                continue
-
-            existing = strongest_sources.get(
-                source_index
-            )
-
-            if (
-                existing is None
-                or embedding_score > existing[0]
-            ):
-                strongest_sources[source_index] = (
-                    embedding_score,
-                    passage_index,
-                )
-
-        top_sources = sorted(
-            strongest_sources.items(),
-            key=lambda item: (-item[1][0], source_keys[item[0]]),
-        )[:MAX_SOURCE_PAIRS_PER_CHUNK]
-
-        for source_index, data in top_sources:
-            embedding_score, passage_index = data
+        for source_index, embedding_score, passage_index in selected_passages:
 
             source_text = source_passages[
                 passage_index
@@ -1925,7 +1919,7 @@ def analyze_with_openalex(
     )
 
     print(
-        "[Diagnostic] Chunk pendek dilewati:",
+        "[Diagnostic] Chunk pendek tetap dinilai:",
         skipped_short,
     )
 
@@ -1951,7 +1945,7 @@ def analyze_with_openalex(
         )
         return empty_results(chunks, **result_options)
 
-    # H. CROSS ENCODER V2
+    # H. CROSS ENCODER V3
 
     cross_encoder_started = time.perf_counter()
 
@@ -2004,7 +1998,7 @@ def analyze_with_openalex(
     raw_scores = np.concatenate(score_batches)
 
     log_stage_timing(
-        "Academic V2",
+        "Academic V3",
         cross_encoder_started,
     )
 
@@ -2015,7 +2009,7 @@ def analyze_with_openalex(
 
     if len(scores) != len(locations):
         raise RuntimeError(
-            "Output Academic V2 tidak sesuai "
+            "Output Academic V3 tidak sesuai "
             "jumlah pasangan."
         )
 
@@ -2027,7 +2021,7 @@ def analyze_with_openalex(
 
     if finite_scores:
         print(
-            "[Diagnostic] Skor Academic V2:",
+            "[Diagnostic] Skor Academic V3:",
             {
                 "min": round(
                     min(finite_scores),
@@ -2061,7 +2055,7 @@ def analyze_with_openalex(
         for _ in chunks
     ]
 
-    passed_v2 = 0
+    scored_pairs = 0
 
     for location, raw_score in zip(
         locations,
@@ -2080,10 +2074,7 @@ def analyze_with_openalex(
         if not math.isfinite(cross_score):
             continue
 
-        if cross_score < CROSS_THRESHOLD:
-            continue
-
-        passed_v2 += 1
+        scored_pairs += 1
 
         source = literature[source_index]
 
@@ -2094,12 +2085,12 @@ def analyze_with_openalex(
             source_text,
         )
 
-        if passed_v2 <= 20:
+        if scored_pairs <= 20:
             print(
                 "[EvidenceAudit]",
                 f"segmen={chunk_index + 1}",
                 f"BGE={embedding_score:.4f}",
-                f"AcademicV2={cross_score:.4f}",
+                f"AcademicV3={cross_score:.4f}",
                 f"kata_bersama={evidence_audit['shared_word_count']}",
                 f"cakupan_leksikal={evidence_audit['lexical_coverage']}",
                 f"perlu_review={evidence_audit['review_suggested']}",
@@ -2137,6 +2128,9 @@ def analyze_with_openalex(
             # diterima Cross Encoder.
             "source_excerpt": source_text,
             "review_suggested": evidence_audit["review_suggested"],
+            "claim_equivalence": evidence_audit["claim_equivalence"],
+            "claim_conflicts": evidence_audit["claim_conflicts"],
+            "claim_review_dimensions": evidence_audit["claim_review_dimensions"],
 
             # Asal teks bukti untuk laporan.
             "text_scope": source.get(
@@ -2174,8 +2168,16 @@ def analyze_with_openalex(
                 source_keys[match["_source_index"]],
             ),
         )
-
-        del matches[MAX_MATCHES_PER_CHUNK:]
+        unique_sources = set()
+        distinct_matches = []
+        for match in matches:
+            if match["_source_index"] in unique_sources:
+                continue
+            unique_sources.add(match["_source_index"])
+            distinct_matches.append(match)
+            if len(distinct_matches) == MAX_MATCHES_PER_CHUNK:
+                break
+        matches[:] = distinct_matches
 
     # K. KECOCOKAN PER SUMBER
 
@@ -2208,15 +2210,8 @@ def analyze_with_openalex(
 
     # L. SELEKSI SUMBER FINAL
 
-    minimum_matches = min(
-        total_chunks,
-        max(
-            MIN_SOURCE_MATCHED_CHUNKS,
-            math.ceil(
-                total_chunks * MIN_SOURCE_COVERAGE
-            ),
-        ),
-    )
+    # This is a review shortlist; even one relevant passage is worth showing.
+    minimum_matches = 1
 
     qualified_sources = []
 
@@ -2301,7 +2296,7 @@ def analyze_with_openalex(
     print("ANTIKOPAS - HASIL STEP 3")
     print("====================================")
 
-    print("Model: Academic V2")
+    print("Model: Academic V3 (skor mentah, tanpa ambang keputusan)")
 
     print(
         "Total chunks:",
@@ -2309,7 +2304,7 @@ def analyze_with_openalex(
     )
 
     print(
-        "Chunk pendek dilewati:",
+        "Chunk pendek tetap dinilai:",
         skipped_short,
     )
 
@@ -2329,8 +2324,8 @@ def analyze_with_openalex(
     )
 
     print(
-        "Pasangan lolos Academic V2:",
-        passed_v2,
+        "Pasangan dinilai Academic V3:",
+        scored_pairs,
     )
 
     print(
@@ -2355,7 +2350,7 @@ def analyze_with_openalex(
 
     if not accepted_sources:
         print(
-            "[Diagnostic] Top skor V2 "
+            "[Diagnostic] Top logit V3 "
             "(belum tentu cocok):"
         )
 
@@ -2389,11 +2384,14 @@ def analyze_with_openalex(
     print()
 
     pipeline_results = PipelineResults(document_results, **result_options)
+    pipeline_results.diagnostic_message = (
+        "Hasil adalah indikasi kemiripan untuk tinjauan manual. "
+        "Skor Cross Encoder belum memiliki ambang keputusan yang tervalidasi; "
+        "kesetaraan klaim dan plagiarisme tidak diputuskan otomatis."
+    )
     if matched_chunks == 0:
         pipeline_results.diagnostic_code = "no_match_found"
-        pipeline_results.diagnostic_message = (
-            "Tidak ditemukan bagian dokumen yang menunjukkan kemiripan yang cukup kuat."
-        )
+        pipeline_results.diagnostic_message += " Tidak ada kandidat yang memenuhi kriteria retrieval saat ini."
 
     report_pipeline_progress(
         progress_callback,

@@ -39,6 +39,8 @@ from dotenv import load_dotenv
 from django.conf import settings
 
 from .academic_search_cache import bounded_search_sleep, cached_search, remaining_search_time, retry_delay
+from .document_parser import _remove_repeated_page_margins
+from .structural_text import strip_structural_headings
 
 
 # ============================================================
@@ -508,9 +510,9 @@ def extract_pdf_fulltext(pdf_data):
         finally:
             document.close()
 
-        full_text = normalize_pdf_text(
-            "\n".join(pages)
-        )
+        page_text = "\n".join(_remove_repeated_page_margins(pages))
+        narrative, _ = strip_structural_headings(page_text)
+        full_text = normalize_pdf_text(narrative)
 
         if (
             len(full_text.split())

@@ -127,9 +127,8 @@ class AcademicProviderTests(SimpleTestCase):
             self.assertEqual([source["provider"] for source in sources], ["openalex"])
             self.assertEqual(stats["duplicate"], 1)
             search.side_effect = AcademicSearchError("unavailable")
-            saved, stats = full_pipeline.collect_sources("Dokumen pendidikan", [], "", **args)
-            self.assertEqual(saved, sources)
-            self.assertEqual(stats["snapshot_status"], "stale_on_error")
+            with self.assertRaises(AcademicSearchError):
+                full_pipeline.collect_sources("Dokumen pendidikan", [], "", **args)
             with patch.dict(os.environ, {"CROSSREF_ENABLED": "true"}), self.assertRaises(AcademicSearchError):
                 full_pipeline.collect_sources("Dokumen pendidikan", [], "", **args)
 

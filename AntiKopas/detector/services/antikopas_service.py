@@ -202,6 +202,7 @@ def analyze_antikopas(
     document_hash=None,
     snapshot_scope=None,
     refresh_sources=False,
+    exclude_quotes=True,
 ):
     # ----------------------------------------------
     # 1. JALANKAN AI
@@ -242,15 +243,18 @@ def analyze_antikopas(
     # 3. PISAHKAN SEGMEN BERSITASI
     # ----------------------------------------------
 
-    (
-        eligible_results,
-        citation_stats,
-    ) = filter_cited_segments(
-        document_results
-    )
+    if exclude_quotes:
+        eligible_results, citation_stats = filter_cited_segments(document_results)
+    else:
+        eligible_results = [dict(chunk) for chunk in document_results if isinstance(chunk, dict)]
+        citation_stats = {
+            "excluded_document_segments": 0,
+            "excluded_source_matches": 0,
+            "eligible_segments": len(eligible_results),
+        }
 
     # ----------------------------------------------
-    # 4. HITUNG INDEKS TANPA SITASI
+    # 4. HITUNG INDEKS SESUAI PENGATURAN
     # ----------------------------------------------
 
     index_result = calculate_similarity_index(
@@ -269,8 +273,8 @@ def analyze_antikopas(
     #
     # matched_chunks / total_chunks * 100
     #
-    # Bedanya: total_chunks sekarang hanya
-    # mencakup segmen yang tidak bersitasi.
+    # Penyebut hanya mencakup segmen yang memenuhi
+    # pengaturan pemeriksaan ini.
 
     total_chunks = index_result[
         "total_chunks"
@@ -335,8 +339,8 @@ def analyze_antikopas(
         diagnostic_code = "no_eligible_segments"
 
         diagnostic_parts.append(
-            "Tidak ada bagian dokumen tanpa sitasi "
-            "yang dapat dibandingkan. "
+            ("Tidak ada bagian dokumen tanpa sitasi " if exclude_quotes else "Tidak ada bagian dokumen ")
+            + "yang dapat dibandingkan. "
             "Angka 0% pada kondisi ini bukan berarti "
             "dokumen Anda pasti tidak memiliki kemiripan."
         )
@@ -360,7 +364,7 @@ def analyze_antikopas(
     )
 
     print(
-        "[Similarity] Tanpa sitasi:",
+        "[Similarity] Sesuai pengaturan:",
         f"{similarity_index:.2f}%",
     )
 
@@ -370,7 +374,7 @@ def analyze_antikopas(
         (
             f"({matched_chunks} / {total_chunks}) x 100"
             if total_chunks > 0
-            else "Tidak ada segmen tanpa sitasi yang dapat dinilai"
+            else "Tidak ada segmen yang dapat dinilai"
         ),
     )
 
@@ -393,7 +397,7 @@ def analyze_antikopas(
     # ----------------------------------------------
 
     return {
-        # Indeks utama tanpa sitasi.
+        # Indeks utama sesuai pengaturan.
         "similarity_index": similarity_index,
         "total_chunks": total_chunks,
         "matched_chunks": matched_chunks,
@@ -412,6 +416,7 @@ def analyze_antikopas(
             "similarity_index"
         ],
         "citation_stats": citation_stats,
+        "exclude_quotes": exclude_quotes,
         "provider_stats": getattr(document_results, "provider_stats", {}),
         "source_search": search_metadata,
         "raw_total_chunks": raw_index[

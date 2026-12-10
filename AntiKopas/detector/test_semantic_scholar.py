@@ -31,6 +31,10 @@ DOCUMENT_TEXT = (
 TEST_CONFIGURATION = {
     "SEMANTIC_SCHOLAR_ENABLED": "True",
     "SEMANTIC_SCHOLAR_API_KEY": "mock-key",
+    "OPENAIRE_ENABLED": "false",
+    "DOAJ_ENABLED": "false",
+    "CROSSREF_ENABLED": "false",
+    "CORE_ENABLED": "false",
 }
 
 
@@ -430,7 +434,7 @@ class CombinedSourceTests(SimpleTestCase):
         ACADEMIC_CANDIDATE_SNAPSHOT_TTL_SECONDS=10,
         ACADEMIC_CANDIDATE_SNAPSHOT_STALE_MAX_AGE_SECONDS=40,
     )
-    def test_expired_snapshot_falls_back_on_rate_limit_only_for_the_same_identity(self):
+    def test_expired_snapshot_never_masks_provider_failure(self):
         title = "Dokumen lampiran"
         chunks = ["Cuplikan akademik"]
         identity = {"document_hash": "hash-dokumen-uji", "snapshot_scope": 1}
@@ -444,15 +448,10 @@ class CombinedSourceTests(SimpleTestCase):
             clock.return_value = 111
             oa.return_value = [new]
             with patch.object(
-                semantic_scholar.time, "monotonic", return_value=10,
-            ), patch.object(
-                semantic_scholar.requests, "get", return_value=reply(429),
-            ) as get:
-                sources, stats = full_pipeline.collect_sources(title, chunks, "", **identity)
-                self.assertEqual(sources, complete)
-                self.assertEqual(stats["snapshot_status"], "stale_on_error")
-                self.assertFalse(stats["search_partial"])
-                get.assert_called_once()
+                full_pipeline, "search_semantic_scholar", side_effect=semantic_scholar.SemanticScholarError,
+            ):
+                with self.assertRaises(academic_search_cache.AcademicSearchError):
+                    full_pipeline.collect_sources(title, chunks, "", **identity)
                 with patch.dict(os.environ, {"SEMANTIC_SCHOLAR_API_KEY": "rotated-mock-key"}), override_settings(
                     ACADEMIC_SEARCH_BUDGET_SECONDS=10,
                 ), self.assertRaises(academic_search_cache.AcademicSearchError):
@@ -462,9 +461,8 @@ class CombinedSourceTests(SimpleTestCase):
             with patch.object(semantic_scholar, "_wait_for_request_slot"), patch.object(
                 semantic_scholar.time, "sleep",
             ), patch.object(semantic_scholar.requests, "get", side_effect=requests.ReadTimeout):
-                sources, stats = full_pipeline.collect_sources(title, chunks, "", **identity, refresh_sources=True)
-            self.assertEqual(sources, complete)
-            self.assertEqual(stats["snapshot_status"], "stale_on_error")
+                with self.assertRaises(academic_search_cache.AcademicSearchError):
+                    full_pipeline.collect_sources(title, chunks, "", **identity, refresh_sources=True)
             clock.return_value = 140
             oa.side_effect = None
             with patch.object(
@@ -557,11 +555,13 @@ class SemanticScholarDetectionTests(TestCase):
                 if scan in {2, 3, 4}:
                     body["refresh_sources"] = "true"
                 response = client.post("/api/detect/", body, format="multipart")
-                if scan == 4:
+                if scan in {3, 4}:
                     self.assertEqual(response.status_code, 503, response.json())
                     self.assertIn("Pencarian sumber akademik gagal", response.json()["message"])
                     self.assertNotIn("similarity_index", response.json())
-                    job = AnalysisJob.objects.get(document__uploaded_by=other_user)
+                    job = AnalysisJob.objects.filter(
+                        document__uploaded_by=other_user if scan == 4 else user,
+                    ).latest("pk")
                     self.assertEqual(job.status, AnalysisJob.Status.FAILED)
                     self.assertFalse(job.chunks.exists())
                     self.assertFalse(hasattr(job, "report"))
@@ -575,13 +575,8 @@ class SemanticScholarDetectionTests(TestCase):
                         self.assertFalse({"embedding_model", "cross_score", "minilm_score", "provider"} & match.keys())
                 pdf = PdfReader(Path(directory) / "reports" / result["report_filename"])
                 report_text = "\n".join(page.extract_text() for page in pdf.pages)
-                report_id = f"ID laporan: AK-{result['analysis_id']}"
-                self.assertIn(report_id, report_text)
-                report_text = report_text.replace(report_id, "")
-                if scan in {1, 3, 5}:
-                    notice = "Pemeriksaan ini menggunakan sumber yang tersimpan dari pencarian sebelumnya."
-                    self.assertIn(notice, report_text)
-                    report_text = report_text.replace(notice + "\n", "")
+                self.assertNotIn("ID laporan:", report_text)
+                self.assertNotIn("sumber yang tersimpan dari pencarian sebelumnya", report_text)
                 snapshots.append(({
                     key: result[key] for key in (
                         "raw_similarity_index", "similarity_index", "citation_stats", "matched_sources",
@@ -594,18 +589,16 @@ class SemanticScholarDetectionTests(TestCase):
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertEqual(snapshots[0], snapshots[2])
         self.assertEqual(snapshots[0], snapshots[3])
-        self.assertEqual(snapshots[0], snapshots[4])
         self.assertEqual(search_metadata, [
             {"partial": False, "stored_sources": False},
             {"partial": False, "stored_sources": True},
             {"partial": False, "stored_sources": False},
             {"partial": False, "stored_sources": True},
-            {"partial": False, "stored_sources": True},
         ])
-        self.assertEqual(predict.call_count, 5)
+        self.assertEqual(predict.call_count, 4)
         self.assertEqual(query_batches[0], query_batches[2])
         self.assertEqual(query_batches[1], [])
-        self.assertEqual(query_batches[4], [])
+        self.assertEqual(query_batches[3], [])
         self.assertEqual(
             [call.args[0] for call in download.call_args_list],
             ["https://example.org/a.pdf"],

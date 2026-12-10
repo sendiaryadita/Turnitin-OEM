@@ -567,3 +567,176 @@ html.ak-theme-changing *::after { transition: none !important; }
   .ak-sidebar-enhanced .main.shifted > #nav-sidebar { transform: translateX(0); visibility: visible; transition-delay: 0s; }
   .ak-sidebar-enhanced .main.shifted > #nav-sidebar + .content { max-width: 100%; }
 }
+
+/* Admin header: actions first, account menu at the right edge. */
+#header #user-tools.ak-user-tools { gap: 10px; min-width: 0; }
+#header .ak-header-actions { order: 1; gap: 8px; }
+#header .ak-profile-menu { order: 2; position: relative; min-width: 0; }
+#header .ak-profile-menu > summary,
+#header .ak-theme-menu > summary { list-style: none; }
+#header .ak-profile-menu > summary::-webkit-details-marker,
+#header .ak-theme-menu > summary::-webkit-details-marker { display: none; }
+#header .ak-user-identity { min-height: 40px; padding: 3px 8px 3px 3px; border: 1px solid var(--ak-border); border-radius: 10px; background: var(--ak-card); }
+#header .ak-user-identity:hover,
+#header .ak-profile-menu[open] .ak-user-identity { border-color: var(--ak-brand); background: var(--ak-card-muted); }
+#header .ak-profile-chevron { display: inline-flex; align-items: center; color: var(--ak-muted); }
+#header .ak-profile-chevron .ak-icon { width: 14px; height: 14px; transition: transform .18s var(--ak-ease); }
+#header .ak-profile-menu[open] .ak-profile-chevron .ak-icon { transform: rotate(180deg); }
+#header .ak-theme-switcher { display: inline-flex; align-items: center; gap: 2px; min-height: 40px; padding: 2px; border: 1px solid var(--ak-border); border-radius: 10px; background: var(--ak-card); }
+#header .ak-theme-switcher .theme-toggle { min-height: 34px; min-width: 34px; padding: 6px; border: 0; }
+#header .ak-theme-menu { position: relative; }
+#header .ak-theme-trigger { display: grid; place-items: center; width: 27px; height: 34px; border-radius: 7px; cursor: pointer; color: var(--ak-muted); }
+#header .ak-theme-trigger:hover,
+#header .ak-theme-menu[open] .ak-theme-trigger { background: var(--ak-card-muted); color: var(--ak-brand); }
+#header .ak-theme-trigger .ak-icon { width: 13px; height: 13px; }
+#header .ak-profile-panel,
+#header .ak-theme-options { position: absolute; top: calc(100% + 8px); right: 0; z-index: 100; width: 225px; padding: 8px; border: 1px solid var(--ak-border); border-radius: 10px; background: var(--ak-card); color: var(--ak-text); box-shadow: var(--ak-shadow); text-align: left; }
+#header .ak-profile-caption { display: grid; gap: 2px; padding: 8px 10px 10px; border-bottom: 1px solid var(--ak-border); }
+#header .ak-profile-caption strong { overflow-wrap: anywhere; }
+#header .ak-profile-caption small,
+#header .ak-theme-options p { margin: 0; color: var(--ak-muted); font-size: 11px; }
+#header .ak-theme-options p { padding: 7px 9px; }
+#header .ak-profile-link,
+#header .ak-theme-options button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 38px; padding: 8px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--ak-text); font: inherit; font-size: 12px; font-weight: 600; text-decoration: none; text-align: left; cursor: pointer; }
+#header .ak-profile-link:hover,
+#header .ak-theme-options button:hover { background: var(--ak-card-muted); color: var(--ak-brand); }
+#header .ak-theme-options button[aria-pressed="true"] { color: var(--ak-brand); background: var(--ak-accent-soft); }
+#header .ak-profile-link .ak-icon,
+#header .ak-theme-options button .ak-icon { width: 16px; height: 16px; }
+#header #logout-form { margin: 0; padding: 0; }
+#header #logout-form button.ak-profile-link { justify-content: flex-start; border: 0; }
+#header .ak-user-identity:focus-visible,
+#header .ak-theme-trigger:focus-visible,
+#header .ak-profile-link:focus-visible,
+#header .ak-theme-options button:focus-visible { outline: 2px solid var(--ak-brand); outline-offset: 2px; }
+@media (max-width: 768px) {
+  #header #user-tools.ak-user-tools { margin-left: auto; gap: 5px; }
+  #header .ak-header-actions { gap: 5px; }
+  #header .ak-user-identity { padding-right: 4px; }
+}
+@media (max-width: 480px) {
+  #header .ak-brand-name { display: none; }
+  #header #branding { gap: 6px; }
+}
+
+/* Django's base.css fixes select height at 1.875rem. Its content clips when
+   the custom form padding is applied, so size all single-line controls here. */
+#content input:not([type]),
+#content input[type="text"], #content input[type="password"],
+#content input[type="email"], #content input[type="url"],
+#content input[type="number"], #content input[type="search"],
+#content input[type="tel"], #content input[type="date"],
+#content input[type="time"], #content select:not([multiple]) {
+  box-sizing: border-box;
+  height: 40px;
+  min-height: 40px;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--ak-border);
+  border-radius: 9px;
+  background-color: var(--ak-card);
+  color: var(--ak-text);
+  font-family: var(--font-family-primary);
+  font-size: 13px;
+  line-height: 22px;
+  vertical-align: middle;
+}
+#content select:not([multiple]) { padding-right: 28px; line-height: normal; color-scheme: inherit; }
+#content select option { background: var(--ak-card); color: var(--ak-text); }
+#content select[multiple] {
+  box-sizing: border-box;
+  height: auto;
+  min-height: 150px;
+  max-width: 100%;
+  padding: 6px;
+  line-height: 1.45;
+}
+#content textarea {
+  box-sizing: border-box;
+  height: 128px;
+  min-height: 110px;
+  max-width: 100%;
+  padding: 10px 12px;
+  font-family: var(--font-family-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+#content input[type="checkbox"] {
+  box-sizing: border-box;
+  width: 17px;
+  height: 17px;
+  margin: 0 5px 0 0;
+  accent-color: var(--ak-brand);
+  vertical-align: middle;
+}
+#content-main .form-row { padding: 11px 18px; }
+#content-main .form-row:last-child { border-bottom: 0; }
+#content-main .form-row > div,
+#content-main .flex-container,
+#content-main .related-widget-wrapper { min-width: 0; }
+#content-main .related-widget-wrapper {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: 100%;
+}
+#content-main .related-widget-wrapper:has(select#id_document) { width: min(100%, 720px); }
+#content-main .related-widget-wrapper select#id_document {
+  flex: 1 1 280px;
+  width: auto;
+  min-width: min(100%, 280px);
+}
+#content-main .related-widget-wrapper-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--ak-card-muted);
+}
+#content-main .related-widget-wrapper-link:hover { background: var(--ak-accent-soft); }
+#content-main .related-widget-wrapper-link img { width: 16px; height: 16px; }
+#nav-sidebar .ak-submenu-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  padding: 3px;
+  border: 1px solid var(--ak-border);
+  border-radius: 6px;
+  background: var(--ak-card);
+  color: var(--ak-text);
+  vertical-align: middle;
+  cursor: pointer;
+}
+#nav-sidebar .ak-submenu-toggle:hover,
+#nav-sidebar .ak-submenu-toggle:focus-visible {
+  border-color: var(--ak-brand);
+  background: var(--ak-accent-soft);
+  color: var(--ak-brand);
+}
+#nav-sidebar .ak-submenu-toggle .ak-icon { width: 15px; height: 15px; }
+#toggle-nav-sidebar,
+.toggle-nav-sidebar {
+  box-sizing: border-box;
+  min-width: 28px;
+  border-color: var(--ak-border);
+  background: var(--ak-card);
+  color: var(--ak-brand);
+  line-height: 1;
+}
+.toggle-nav-sidebar:hover,
+.toggle-nav-sidebar:focus-visible {
+  background: var(--ak-card-muted);
+  color: var(--ak-brand);
+}
+@media (max-width: 767px) {
+  #content-main .form-row { padding: 10px 12px; }
+  #content-main .related-widget-wrapper { display: flex; }
+  #content-main .related-widget-wrapper select#id_document { min-width: 0; width: 100%; flex-basis: 100%; }
+}
+#result_list th.column-title, #result_list td.field-title { min-width: 230px; }

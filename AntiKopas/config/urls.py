@@ -1,12 +1,11 @@
+from django.conf import settings
 from django.contrib import admin
 from django.urls import path, include
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from detector.views import download_media
 
-import os
-
-# Arahkan tombol View Site secara dinamis ke root frontend host ('/'), atau ikuti env FRONTEND_URL.
-admin.site.site_url = os.getenv("FRONTEND_URL", "/")
+# Django Admin dan template kustom menggunakan tujuan frontend yang sama.
+admin.site.site_url = settings.FRONTEND_URL
 
 urlpatterns = [
     path("admin/", admin.site.urls),

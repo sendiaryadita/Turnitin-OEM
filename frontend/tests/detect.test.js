@@ -9,11 +9,14 @@ test('scan submission leaves source refresh at the backend default', async (t) =
   })
   t.after(() => server.close())
 
+  let requests = 0
   t.mock.method(globalThis, 'fetch', async (url, request) => {
+    requests += 1
     assert.ok(url.endsWith('/detect/'))
     assert.equal(request.method, 'POST')
     assert.equal(request.body.get('title'), 'Dokumen uji')
     assert.equal(request.body.get('file').name, 'uji.docx')
+    assert.equal(request.body.get('exclude_quotes'), requests === 1 ? 'true' : 'false')
     assert.equal(request.body.has('refresh_sources'), false)
     return Response.json({ status: 'success' })
   })
@@ -29,5 +32,6 @@ test('scan submission leaves source refresh at the backend default', async (t) =
   const { api } = await server.ssrLoadModule('/src/api/client.js')
   const file = new File(['dokumen uji'], 'uji.docx')
   assert.deepEqual(await api.detect('Dokumen uji', file), { status: 'success' })
-  assert.equal(fetch.mock.callCount(), 1)
+  assert.deepEqual(await api.detect('Dokumen uji', file, false), { status: 'success' })
+  assert.equal(fetch.mock.callCount(), 2)
 })

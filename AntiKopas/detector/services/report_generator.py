@@ -30,7 +30,6 @@ import re
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlparse
-from uuid import uuid4
 from xml.sax.saxutils import escape, quoteattr
 
 from reportlab.lib import colors
@@ -62,12 +61,12 @@ from reportlab.platypus import (
 # 1. KONFIGURASI
 # ==================================================
 
-NAVY = colors.HexColor("#152B45")
-BLUE = colors.HexColor("#2369A8")
-TEAL = colors.HexColor("#16847F")
+NAVY = colors.HexColor("#172640")
+BLUE = colors.HexColor("#B84937")
+TEAL = colors.HexColor("#B84937")
 
-LIGHT_BLUE = colors.HexColor("#EDF4FA")
-LIGHT_GRAY = colors.HexColor("#F3F6F9")
+LIGHT_BLUE = colors.HexColor("#FFF0E9")
+LIGHT_GRAY = colors.HexColor("#F5F3EE")
 
 DARK_TEXT = colors.HexColor("#263445")
 MUTED = colors.HexColor("#637487")
@@ -84,7 +83,7 @@ CONTENT_WIDTH = (
     PAGE_WIDTH - LEFT_MARGIN - RIGHT_MARGIN
 )
 
-MAX_EVIDENCE_PER_SOURCE = 2
+MAX_EVIDENCE_PER_SOURCE = 3
 MAX_EVIDENCE_CHARACTERS = 650
 
 # Nomor sumber selalu ikut ditampilkan agar warna bukan satu-satunya penanda.
@@ -249,6 +248,11 @@ def percentage_value(value):
     return max(0.0, min(100.0, number))
 
 
+def display_percentage(value):
+    """Tampilkan angka laporan sesuai penulisan desimal Indonesia."""
+    return f"{value:.2f}".replace(".", ",") + "%"
+
+
 def valid_url(value):
     url = str(value or "").strip()
 
@@ -280,7 +284,7 @@ def url_paragraph(value, style):
 
     markup = (
         f"<link href={quoteattr(url)} "
-        f"color='#2369A8'>"
+        f"color='#B84937'>"
         f"{safe_text(url)}"
         "</link>"
     )
@@ -423,13 +427,26 @@ def collect_source_evidence(source, chunks):
                     "document_text": document_text,
                     "source_text": source_text,
                     "cross_score": match.get("cross_score"),
+                    "embedding_score": embedding_score_value(match),
+                    "section": chunk.get("chunk_index"),
+                    "text_scope": match.get("text_scope"),
+                    "claim_conflicts": match.get("claim_conflicts") or [],
+                    "claim_equivalence": match.get("claim_equivalence", "belum_dinilai"),
                     "text_alignment": match.get("text_alignment"),
                     "semantic_match": match.get("evidence_validation") == "semantic_candidate",
                     "review_suggested": match.get("review_suggested") is True,
                 })
 
     evidence.sort(key=lambda item: safe_number(item["cross_score"], default=float("-inf")), reverse=True)
-    selected = evidence[:MAX_EVIDENCE_PER_SOURCE]
+    distinct = []
+    seen_pairs = set()
+    for item in evidence:
+        pair = (readable_text(item["document_text"]), readable_text(item["source_text"]))
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        distinct.append(item)
+    selected = distinct[:MAX_EVIDENCE_PER_SOURCE]
     return [format_evidence(item) for item in selected], len(selected) < len(evidence)
 
 
@@ -482,9 +499,21 @@ def format_evidence(item):
     if spans[0]:
         labels.append("Kemiripan tekstual")
     elif item["semantic_match"]:
-        labels.append("Kemiripan semantik")
+        labels.append("Perlu dibandingkan dalam konteks")
     if item["review_suggested"]:
         labels.append("Perlu tinjauan")
+    if item.get("section") is not None:
+        try:
+            labels.append(f"Bagian dokumen {int(item['section']) + 1}")
+        except (TypeError, ValueError):
+            pass
+    scope = source_scope_label(item.get("text_scope"))
+    if scope:
+        labels.append(f"Cuplikan dari {scope.lower()}")
+    conflict_names = {"angka": "angka", "negasi": "pernyataan", "populasi": "populasi", "objek": "objek", "outcome": "hasil", "arah_efek": "arah pengaruh", "cakupan": "cakupan"}
+    conflicts = [conflict_names[key] for key in item.get("claim_conflicts") or [] if key in conflict_names]
+    if conflicts:
+        labels.append("Periksa perbedaan " + ", ".join(dict.fromkeys(conflicts)))
     return (*markup, " · ".join(labels), any(end < len(text) for text, end in zip(texts, ends)))
 
 
@@ -989,7 +1018,7 @@ def add_evidence(elements, evidence, styles):
             )
             elements.append(
                 Paragraph(
-                    f"<b>Cakupan sumber:</b> {safe_text(scope_label)}",
+                    f"<b>Cuplikan dari {safe_text(scope_label.lower())}</b>",
                     styles["small"],
                 )
             )
@@ -1017,6 +1046,7 @@ def generate_report(
     source_search=None,
     report_id=None,
     checked_at=None,
+    exclude_quotes=True,
 ):
     """Laporan ringkasan dan bukti; kontrak data dari views.py tetap sama."""
     output_path = Path(output_path)
@@ -1058,19 +1088,23 @@ def generate_report(
         subject="Ringkasan hasil dan sumber kemiripan",
     )
     doc.report_date = checked_at or datetime.now()
-    report_id = report_id or f"AK-{uuid4().hex[:12].upper()}"
     elements = [
         Spacer(1, 5 * mm),
         Paragraph("ANTIKOPAS LAPORAN KEMIRIPAN", styles["brand"]),
         Paragraph("Laporan hasil pemeriksaan kemiripan dokumen akademik", styles["subtitle"]),
         Paragraph(safe_text(title, "Dokumen tanpa judul"), title_style),
-        Paragraph(f"ID laporan: {safe_text(report_id)}", styles["small"]),
+        Paragraph(f"Kutipan: {'Dikecualikan' if exclude_quotes else 'Disertakan'}", styles["small"]),
+        Paragraph(
+            "Kutipan yang dikenali dapat dikecualikan dari pemeriksaan. "
+            "Periksa kembali kutipan yang belum dikenali; kutipan yang disertakan bukan otomatis plagiarisme.",
+            styles["note"],
+        ),
         Spacer(1, 2 * mm),
     ]
     metrics = []
     for value, label in [
-        (f"{score_percent:.2f}%", "KEMIRIPAN DOKUMEN"),
-        (str(len(valid_sources)), "SUMBER COCOK"),
+        (display_percentage(score_percent), "CAKUPAN INDIKASI"),
+        (str(len(valid_sources)), "SUMBER UNTUK DITINJAU"),
     ]:
         metrics.append([
             Paragraph(value, metric_style), Paragraph(label, styles["score_label"]),
@@ -1088,8 +1122,8 @@ def generate_report(
     elements.extend([
         summary, Spacer(1, 4 * mm),
         Paragraph(
-            "Persentase menunjukkan kemiripan tulisan dengan sumber yang ditemukan. "
-            "Hasil ini perlu ditinjau kembali dan bukan keputusan plagiarisme. "
+            "Cakupan indikasi menunjukkan bagian dokumen dengan sumber pembanding yang perlu ditinjau. "
+            "Angka ini bukan persentase plagiarisme; periksa konteks dan kutipan sebelum menyimpulkan. "
             "Nilai 0% tidak menjamin dokumen bebas kemiripan.",
             styles["note"],
         ),
@@ -1097,11 +1131,6 @@ def generate_report(
     if source_search and source_search.get("partial"):
         elements.append(Paragraph(
             "Pencarian sumber belum lengkap. Sebagian sumber mungkin belum tercakup dalam hasil ini.",
-            styles["note"],
-        ))
-    if source_search and source_search.get("stored_sources"):
-        elements.append(Paragraph(
-            "Pemeriksaan ini menggunakan sumber yang tersimpan dari pencarian sebelumnya.",
             styles["note"],
         ))
     elements.append(section_heading("SUMBER AKADEMIK / RINGKASAN", styles))
@@ -1122,7 +1151,7 @@ def generate_report(
     excerpts_selected = False
     for number, (source, coverage) in enumerate(source_rows, start=1):
         color = SOURCE_COLORS[(number - 1) % len(SOURCE_COLORS)]
-        coverage_label = f"{coverage:.2f}%" if coverage is not None else "-"
+        coverage_label = display_percentage(coverage) if coverage is not None else "-"
         title_text = readable_text(source.get("title"), limit=360)
         title_markup = safe_text(title_text, "Judul tidak tersedia")
         number_markup = str(number)
@@ -1149,9 +1178,11 @@ def generate_report(
         link = valid_url(doi)
         if not link and re.fullmatch(r"10\.\d{4,9}/\S+", doi_value):
             link = "https://doi.org/" + quote(doi_value, safe="/:;()")
-        link = link or valid_url(source.get("url"))
         if link:
             details.append(url_paragraph(link, summary_metadata_style))
+        publication_url = valid_url(source.get("url"))
+        if publication_url and publication_url != link:
+            details.append(url_paragraph(publication_url, summary_metadata_style))
         row = Table([[
             Paragraph(f"<nobr>{number_markup}</nobr>", badge_style),
             Paragraph(f'<nobr><font color="{color}">{coverage_label}</font></nobr>', source_percent_style),
@@ -1179,7 +1210,7 @@ def generate_report(
         ))
     evidence_intro = []
     if evidence_groups:
-        elements.append(PageBreak())
+        elements.append(Spacer(1, 4 * mm))
         evidence_intro = [
             Paragraph("BUKTI KEMIRIPAN TEKS", styles["brand"]),
             Paragraph(
@@ -1214,7 +1245,7 @@ def generate_report(
             caption = f"CUPLIKAN {example}" if example == 1 else f"CUPLIKAN {example} · SUMBER [{number}]"
             pair.append(Paragraph(
                 caption + f'&nbsp;&nbsp;<font size="7.5"><link href="#summary-source-{number}" '
-                'color="#2369A8">Kembali ke ringkasan sumber</link></font>',
+                'color="#B84937">Kembali ke ringkasan sumber</link></font>',
                 styles["label"],
             ))
             if labels:

@@ -13,8 +13,10 @@ from django.utils import timezone
 from django.utils.text import slugify
 
 from django.contrib.auth.models import User
+from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError
 from django.http import FileResponse
 from django.conf import settings
 from django.core.files import File
@@ -65,6 +67,13 @@ def public_chunks(chunks):
         "matches": [{
             **public_source(match), "matched": bool(match.get("matched")),
             "source_excerpt": match.get("source_excerpt"),
+            "bge_score": match.get("embedding_score"),
+            "cross_encoder_logit": match.get("cross_score"),
+            "claim_equivalence": match.get("claim_equivalence", "belum_dinilai"),
+            "claim_conflicts": match.get("claim_conflicts", []),
+            "claim_review_dimensions": match.get("claim_review_dimensions", {}),
+            "review_suggested": bool(match.get("review_suggested", True)),
+            "text_scope": match.get("text_scope", "abstract"),
         } for match in chunk.get("matches", [])],
     } for chunk in chunks]
 
@@ -82,35 +91,57 @@ def health_check(request):
 @permission_classes([AllowAny])
 def register_user(request):
     """Membuat akun pengguna baru tanpa mengembalikan password."""
-    username = str(request.data.get("username", "")).strip()
-    password = str(request.data.get("password", ""))
-    password_confirm = str(request.data.get("password_confirm", ""))
+    raw_username = request.data.get("username", "")
+    username = raw_username.strip() if isinstance(raw_username, str) else ""
+    password = request.data.get("password", "")
+    password_confirm = request.data.get("password_confirm", "")
 
-    if not username or not password or not password_confirm:
+    if not username or not isinstance(password, str) or not password or not isinstance(password_confirm, str) or not password_confirm:
         return Response({
             "status": "error",
-            "message": "username, password, dan password_confirm wajib diisi",
+            "message": "Isi username, password, dan konfirmasi password.",
         }, status=400)
+    if len(username) > User._meta.get_field("username").max_length:
+        return Response({"status": "error", "message": "Username maksimal 150 karakter."}, status=400)
+    try:
+        UnicodeUsernameValidator()(username)
+    except ValidationError:
+        return Response({"status": "error", "message": "Username hanya boleh berisi huruf, angka, dan karakter @ . + - _."}, status=400)
     if password != password_confirm:
         return Response({
             "status": "error",
-            "message": "Konfirmasi password tidak cocok",
+            "message": "Konfirmasi password tidak cocok.",
         }, status=400)
-    if User.objects.filter(username=username).exists():
+    if User.objects.filter(username__iexact=username).exists():
         return Response({
             "status": "error",
-            "message": "Username sudah digunakan",
+            "message": "Username sudah digunakan. Pilih username lain.",
         }, status=409)
 
     try:
-        validate_password(password)
+        validate_password(password, user=User(username=username))
     except ValidationError as error:
+        messages = []
+        for item in error.error_list:
+            if item.code == "password_too_short":
+                messages.append("Password minimal 8 karakter.")
+            elif item.code == "password_too_common":
+                messages.append("Password terlalu umum. Pilih password lain.")
+            elif item.code == "password_too_similar":
+                messages.append("Password terlalu mirip dengan username.")
+            elif item.code == "password_entirely_numeric":
+                messages.append("Password perlu memuat huruf besar dan huruf kecil.")
+            else:
+                messages.append(str(item.message))
         return Response({
             "status": "error",
-            "message": list(error.messages),
+            "message": messages,
         }, status=400)
 
-    user = User.objects.create_user(username=username, password=password)
+    try:
+        user = User.objects.create_user(username=username, password=password)
+    except IntegrityError:
+        return Response({"status": "error", "message": "Username sudah digunakan. Pilih username lain."}, status=409)
     return Response({
         "status": "success",
         "message": "Akun berhasil dibuat",
@@ -188,6 +219,7 @@ def analysis_list(request):
                 "similarity_index": float(job.similarity_index) if job.status == AnalysisJob.Status.COMPLETED else None,
                 "total_chunks": job.total_chunks,
                 "matched_chunks": job.matched_chunks,
+                "exclude_quotes": job.exclude_quotes,
                 "created_at": job.created_at,
                 "completed_at": job.completed_at,
                 "expires_at": job.expires_at,
@@ -249,6 +281,22 @@ def analysis_detail(request, analysis_id):
                 {
                     "matched": result.matched,
                     "source_excerpt": result.source_excerpt,
+                    "bge_score": result.embedding_score,
+                    "cross_encoder_logit": result.cross_encoder_score,
+                    "claim_equivalence": "belum_dinilai",
+                    "claim_conflicts": (
+                        result.validation_reason.removeprefix("review:").split(",")
+                        if result.validation_reason.startswith("review:")
+                        and result.validation_reason != "review:manual" else []
+                    ),
+                    "review_suggested": True,
+                    "claim_review_dimensions": {
+                        dimension: (
+                            "indikasi_konflik" if dimension in result.validation_reason else "belum_dinilai"
+                        ) for dimension in (
+                            "angka", "negasi", "populasi", "objek", "outcome", "arah_efek", "cakupan"
+                        )
+                    },
                     "source": public_source({
                         "title": result.source.title,
                         "year": result.source.year,
@@ -279,6 +327,7 @@ def analysis_detail(request, analysis_id):
             "similarity_index": float(job.similarity_index) if job.status == AnalysisJob.Status.COMPLETED else None,
             "total_chunks": job.total_chunks,
             "matched_chunks": job.matched_chunks,
+            "exclude_quotes": job.exclude_quotes,
             "created_at": job.created_at,
             "completed_at": job.completed_at,
             "expires_at": job.expires_at,
@@ -348,6 +397,10 @@ def detect_similarity(request):
             "message": "refresh_sources harus berupa true atau false.",
         }, status=400)
     refresh_sources = refresh_value in {"true", "1"}
+    exclude_value = str(request.data.get("exclude_quotes", "true")).strip().casefold()
+    if exclude_value not in {"true", "false", "1", "0"}:
+        return Response({"status": "error", "message": "exclude_quotes harus berupa true atau false."}, status=400)
+    exclude_quotes = exclude_value in {"true", "1"}
 
     # --------------------------------------
     # C. VALIDASI FILE
@@ -383,10 +436,19 @@ def detect_similarity(request):
         }, status=400)
 
     if file_extension == ".docx":
-        uploaded_file.seek(0)
-        is_valid_docx = zipfile.is_zipfile(io.BytesIO(file_bytes))
-        uploaded_file.seek(0)
-        if not is_valid_docx:
+        try:
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+                members = archive.infolist()
+                valid_docx = (
+                    "[Content_Types].xml" in archive.namelist()
+                    and "word/document.xml" in archive.namelist()
+                    and len(members) <= 1000
+                    and sum(member.file_size for member in members) <= 100 * 1024 * 1024
+                    and all(not member.flag_bits & 1 for member in members)
+                )
+        except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile):
+            valid_docx = False
+        if not valid_docx:
             return Response({
                 "status": "error",
                 "message": "Isi file tidak sesuai dengan format DOCX.",
@@ -401,6 +463,7 @@ def detect_similarity(request):
     )
     analysis_job = AnalysisJob.objects.create(
         document=document,
+        exclude_quotes=exclude_quotes,
         status=AnalysisJob.Status.PROCESSING,
         progress_percent=2,
         progress_stage="Membaca dokumen",
@@ -517,6 +580,7 @@ def detect_similarity(request):
             document_hash=document.sha256,
             snapshot_scope=request.user.pk,
             refresh_sources=refresh_sources,
+            exclude_quotes=exclude_quotes,
         )
 
     except AcademicSearchError as error:
@@ -606,7 +670,10 @@ def detect_similarity(request):
                     "embedding_score": match.get("minilm_score"),
                     "cross_encoder_score": match.get("cross_score"),
                     "matched": bool(match.get("matched")),
-                    "validation_reason": str(match.get("validation_reason", ""))[:255],
+                    "validation_reason": (
+                        "review:" + ",".join(match.get("claim_conflicts", []))
+                        if match.get("claim_conflicts") else "review:manual"
+                    )[:255],
                     "source_excerpt": str(match.get("source_excerpt", "")),
                 },
             )
@@ -750,6 +817,7 @@ def detect_similarity(request):
             source_search=analysis.get("source_search"),
             report_id=f"AK-{analysis_job.pk}",
             checked_at=timezone.localtime(analysis_job.started_at),
+            exclude_quotes=exclude_quotes,
 
         )
 
@@ -850,6 +918,7 @@ def detect_similarity(request):
         "source_similarities": [public_source(source) for source in source_similarities],
         "raw_similarity_index": analysis.get("raw_similarity_index", similarity_index),
         "citation_stats": analysis.get("citation_stats", {}),
+        "exclude_quotes": exclude_quotes,
         "source_search": {
             "partial": bool(analysis.get("source_search", {}).get("partial")),
             "stored_sources": bool(analysis.get("source_search", {}).get("stored_sources")),
@@ -858,6 +927,7 @@ def detect_similarity(request):
         "diagnostic_code": analysis.get("diagnostic_code", ""),
 
         "diagnostic_message": analysis.get("diagnostic_message", ""),
+        "interpretation": "Indikasi kemiripan untuk tinjauan manual; kesetaraan klaim belum dinilai dan skor Cross Encoder tidak dikalibrasi.",
 
         "chunks": public_chunks(document_results),
 
@@ -948,7 +1018,7 @@ def report_response(report_record):
     title_slug = (
         slugify(document.title) or slugify(original_title) or "hasil-analisis"
     )[:70].strip("-")
-    download_filename = f"antikopas_{title_slug}_AK-{report_record.analysis_id}.pdf"
+    download_filename = f"AntiKopas_Laporan_{title_slug.replace('-', '_')}.pdf"
 
     response = FileResponse(
         report_file,

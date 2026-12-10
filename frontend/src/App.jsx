@@ -2,15 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from './api/client'
 import AnalysisProgress from './components/AnalysisProgress'
 import logo from './assets/antikopas-logo.png'
-import heroIllustration from './assets/image-transparent.png'
-import heroIllustrationDark from './assets/image-dark-transparent.png'
-import heroIllustrationOriginal from './assets/image-auth-transparent.png'
 import alurStep1 from './assets/alur-step1.png'
 import alurStep2 from './assets/alur-step2.png'
 import alurStep3 from './assets/alur-step3.png'
-import gambar4 from './assets/gambar4-transparent.png'
-import gambar5 from './assets/gambar5-transparent.png'
-import gambar6 from './assets/gambar6-transparent.png'
 import './App.css'
 
 function getPathForView(view) {
@@ -38,9 +32,46 @@ function getViewFromPath(pathname) {
   return 'landing'
 }
 
+function userFacingError(error, fallback) {
+  const detail = String(error?.message || '').toLowerCase()
+  if (detail.includes('openalex') || detail.includes('provider') || detail.includes('pencarian sumber') || detail.includes('literatur')) {
+    return 'Layanan pencarian sumber sedang tidak tersedia. Pemeriksaan belum selesai; silakan coba lagi nanti.'
+  }
+  if (detail.includes('401') || detail.includes('token') || detail.includes('credentials') || detail.includes('kredensial')) {
+    return 'Sesi atau data masuk belum sesuai. Silakan masuk kembali.'
+  }
+  if (detail.includes('403') || detail.includes('permission') || detail.includes('izin')) {
+    return 'Akun ini tidak memiliki akses untuk tindakan tersebut.'
+  }
+  if (detail.includes('404') || detail.includes('tidak ditemukan')) {
+    return 'Data yang diminta sudah tidak tersedia. Muat ulang halaman untuk melihat data terbaru.'
+  }
+  if (detail.includes('file') && (detail.includes('besar') || detail.includes('size'))) {
+    return 'Ukuran file melebihi batas 25 MB. Pilih file yang lebih kecil.'
+  }
+  if (detail.includes('format') || detail.includes('extension')) {
+    return 'Format dokumen belum didukung. Gunakan PDF atau DOCX.'
+  }
+  return fallback
+}
+
+function registrationPasswordChecks(password) {
+  return [
+    { label: 'Minimal 8 karakter', valid: password.length >= 8 },
+    { label: 'Minimal 1 huruf besar', valid: /[A-Z]/.test(password) },
+    { label: 'Minimal 1 huruf kecil', valid: /[a-z]/.test(password) },
+    { label: 'Minimal 1 angka', valid: /[0-9]/.test(password) },
+  ]
+}
+
+function validRegistrationUsername(username) {
+  const value = username.trim()
+  return value.length > 0 && value.length <= 150 && /^[\p{L}\p{N}@.+_-]+$/u.test(value)
+}
+
 function App() {
   const [token, setToken] = useState(() => localStorage.getItem('antikopas_access'))
-  const [theme, setTheme] = useState(() => new URLSearchParams(window.location.search).get('theme') || localStorage.getItem('antikopas_theme') || 'dark')
+  const [theme, setTheme] = useState(() => new URLSearchParams(window.location.search).get('theme') || localStorage.getItem('antikopas_theme') || 'light')
   const [routeView, setRouteView] = useState(() => getViewFromPath(window.location.pathname))
   const [currentUser, setCurrentUser] = useState(null)
   const [identityError, setIdentityError] = useState('')
@@ -54,7 +85,19 @@ function App() {
   })
   const [login, setLogin] = useState({ username: '', password: '' })
   const [registration, setRegistration] = useState({ username: '', password: '', passwordConfirm: '' })
-  const [form, setForm] = useState({ title: '', file: null })
+  const [busy, setBusy] = useState(false)
+  const passwordChecks = registrationPasswordChecks(registration.password)
+  const usernameValid = validRegistrationUsername(registration.username)
+  const confirmationStarted = registration.passwordConfirm.length > 0
+  const confirmationMatches = confirmationStarted && registration.passwordConfirm === registration.password
+  const canRegister = usernameValid && passwordChecks.every((check) => check.valid) && confirmationMatches && !busy
+  const [passwordVisible, setPasswordVisible] = useState(false)
+  const [form, setForm] = useState({ title: '', file: null, excludeQuotes: true })
+  const fileIssue = form.file && (!/\.(pdf|docx)$/i.test(form.file.name)
+    ? 'Format belum didukung. Pilih PDF atau DOCX.'
+    : form.file.size > 25 * 1024 * 1024
+      ? 'File melebihi 25 MB. Pilih file yang lebih kecil.'
+      : '')
   const [analyses, setAnalyses] = useState([])
   const [historyMeta, setHistoryMeta] = useState({ page: 1, totalPages: 1, count: 0 })
   const [historyQuery, setHistoryQuery] = useState('')
@@ -62,7 +105,6 @@ function App() {
   const [stats, setStats] = useState(null)
   const [result, setResult] = useState(null)
   const [editingAnalysis, setEditingAnalysis] = useState(null)
-  const [busy, setBusy] = useState(false)
   const [analysisBusy, setAnalysisBusy] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState(0)
   const [message, setMessage] = useState('')
@@ -147,7 +189,8 @@ function App() {
     const literatureFailed =
       errorText.includes('pencarian openalex gagal') ||
       errorText.includes('openalex tidak tersedia') ||
-      errorText.includes('pencarian sumber akademik gagal')
+      errorText.includes('pencarian sumber akademik gagal') ||
+      errorText.includes('layanan pencarian sumber sedang tidak tersedia')
 
     if (!literatureFailed) return
 
@@ -503,7 +546,7 @@ function App() {
       const nextMeta = { page: data.page || 1, totalPages: data.total_pages || 1, count: data.count || 0 }
       setHistoryMeta((current) => current.page === nextMeta.page && current.totalPages === nextMeta.totalPages && current.count === nextMeta.count ? current : nextMeta)
     } catch (error) {
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Riwayat belum dapat dimuat. Silakan coba muat ulang.'))
     }
   }, [historyMeta.page, historyQuery, historyStatus])
 
@@ -512,7 +555,7 @@ function App() {
       const nextStats = await api.getStats()
       setStats((current) => JSON.stringify(current) === JSON.stringify(nextStats) ? current : nextStats)
     } catch (error) {
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Ringkasan aktivitas belum dapat dimuat. Silakan coba muat ulang.'))
     }
   }, [])
 
@@ -535,8 +578,9 @@ function App() {
       } catch (error) {
         if (!cancelled) {
           setCurrentUser(null)
-          setIdentityError(error.message)
-          setMessage(error.message)
+          const notice = userFacingError(error, 'Akun belum dapat diverifikasi. Silakan coba lagi atau masuk kembali.')
+          setIdentityError(notice)
+          setMessage(notice)
         }
       }
     }
@@ -618,7 +662,7 @@ function App() {
       setToken(data.access)
       navigateApp('dashboard')
     } catch (error) {
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Belum berhasil masuk. Periksa username dan password, lalu coba lagi.'))
     } finally {
       setBusy(false)
     }
@@ -626,16 +670,17 @@ function App() {
 
   async function handleRegister(event) {
     event.preventDefault()
+    if (!canRegister) return
     setBusy(true)
     setMessage('')
     try {
-      await api.register(registration.username, registration.password, registration.passwordConfirm)
-      setLogin({ username: registration.username, password: '' })
+      await api.register(registration.username.trim(), registration.password, registration.passwordConfirm)
+      setLogin({ username: registration.username.trim(), password: '' })
       setRegistration({ username: '', password: '', passwordConfirm: '' })
       setShowRegister(false)
       setMessage('Akun berhasil dibuat. Silakan masuk.')
     } catch (error) {
-      setMessage(error.message)
+      setMessage(error?.message || 'Pendaftaran belum berhasil. Silakan coba lagi.')
     } finally {
       setBusy(false)
     }
@@ -664,17 +709,17 @@ function App() {
     let completed = false
 
     try {
-      const data = await api.detect(form.title, form.file)
+      const data = await api.detect(form.title, form.file, form.excludeQuotes)
       completed = true
       setAnalysisProgress(100)
       setResult(data)
-      setMessage(data.source_search?.partial ? 'Analisis selesai dengan pencarian sumber parsial.' : 'Analisis selesai.')
-      setForm({ title: '', file: null })
+      setMessage(data.source_search?.partial ? 'Pemeriksaan selesai, tetapi sebagian sumber belum dapat ditelusuri. Tinjau bukti yang tersedia.' : 'Pemeriksaan selesai. Tinjau bukti sebelum menarik kesimpulan.')
+      setForm({ title: '', file: null, excludeQuotes: true })
       event.target.reset()
       await loadAnalyses()
       await loadStats()
     } catch (error) {
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Pemeriksaan belum berhasil. Dokumen belum memiliki hasil; silakan coba kembali.'))
     } finally {
       setAnalysisBusy(false)
 
@@ -697,12 +742,12 @@ function App() {
       await loadAnalyses()
       await loadStats()
     } catch (error) {
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Riwayat belum dapat dihapus. Silakan coba lagi.'))
     }
   }
 
   async function handleRename(item) {
-    setEditingAnalysis({ id: item.id, title: item.title, expires_at: item.expires_at, error: '' })
+    setEditingAnalysis({ id: item.id, title: item.title, originalTitle: item.title, expires_at: item.expires_at, error: '' })
   }
 
   async function handleSaveRename(event) {
@@ -716,7 +761,7 @@ function App() {
       setEditingAnalysis((current) => ({ ...current, error: 'Judul maksimal 500 karakter.' }))
       return
     }
-    if (title === editingAnalysis.title) {
+    if (title === editingAnalysis.originalTitle) {
       setEditingAnalysis(null)
       return
     }
@@ -726,11 +771,11 @@ function App() {
       setEditingAnalysis(null)
       await loadAnalyses()
     } catch (error) {
-      setEditingAnalysis((current) => ({ ...current, error: error.message }))
+      setEditingAnalysis((current) => ({ ...current, error: userFacingError(error, 'Judul belum dapat disimpan. Silakan coba lagi.') }))
     }
   }
 
-  function createReportFilename(title, analysisId) {
+  function createReportFilename(title, _analysisId) {
     const safeTitle = String(title || 'Hasil-Analisis')
       .normalize('NFKD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -740,9 +785,7 @@ function App() {
       .replace(/-+$/g, '')
       .toLowerCase()
 
-    const identity = analysisId ? `AK-${analysisId}` : 'AK'
-
-    return `antikopas_${safeTitle || 'hasil-analisis'}_${identity}.pdf`
+    return `AntiKopas_Laporan_${(safeTitle || 'hasil-analisis').replace(/-/g, '_')}.pdf`
   }
 
   async function handleDownloadReport(url, title, analysisId) {
@@ -762,7 +805,7 @@ function App() {
         URL.revokeObjectURL(objectUrl)
       }, 1000)
     } catch (error) {
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Laporan belum dapat diunduh. Silakan coba lagi.'))
     }
   }
 
@@ -777,7 +820,7 @@ function App() {
       else window.open(objectUrl, '_blank')
     } catch (error) {
       if (reportWindow) reportWindow.close()
-      setMessage(error.message)
+      setMessage(userFacingError(error, 'Laporan belum dapat dibuka. Silakan coba lagi.'))
     }
   }
 
@@ -823,29 +866,39 @@ function App() {
         <div className="auth-ambient-orb auth-ambient-orb-blue" aria-hidden="true" />
         <section className="auth-visual">
           <div className="auth-visual-brand"><img className="brand-image" src={logo} alt="Logo AntiKopas" /><span>Anti<span>Kopas</span></span></div>
-          <img className="auth-visual-art" src={heroIllustrationOriginal} alt="Ilustrasi analisis dokumen" />
-          <div className="auth-visual-copy"><h2>Analisis Dokumen<br />Tanpa Ragu</h2><p>Aman, Cepat, dan Akurat.</p></div>
+          <div className="auth-visual-art" aria-hidden="true"><div className="auth-document"><span>DOKUMEN</span><i /><i /><i /><i /><strong>Bagian yang perlu ditinjau</strong><i /><i /></div><div className="auth-reference"><span>SUMBER AKADEMIK</span><strong>Baca cuplikan.<br />Periksa konteks.</strong><small>Kesetaraan klaim belum dinilai</small></div></div>
+          <div className="auth-visual-copy"><h2>Ruang kerja untuk<br />membaca bukti.</h2><p>Temukan indikasi kemiripan, lalu tinjau konteksnya.</p></div>
         </section>
         <section className="auth-card" key={showRegister ? 'register' : 'login'}>
           <ThemeToggle theme={theme} onToggle={toggleTheme} />
           <button className="back-link" onClick={() => { navigateApp('landing'); setShowLogin(false); setShowRegister(false) }}>← Kembali ke beranda</button>
           <div className="auth-brand"><img className="brand-image auth-logo" src={logo} alt="Logo AntiKopas" /><span>Anti<span>Kopas</span></span></div>
-          <p className="eyebrow">RUANG KERJA AKADEMIK DIGITAL</p>
           <h1>{showRegister ? <>Buat akun <em>baru.</em></> : <>Masuk untuk <em>memeriksa.</em></>}</h1>
           <p className="muted">{showRegister ? 'Daftar untuk menyimpan analisis dan laporan Anda.' : 'Masuk untuk memeriksa dokumen dan melihat riwayat laporan.'}</p>
           {showRegister ? <form onSubmit={handleRegister} className="stack-form">
-            <label>Username<input required value={registration.username} onChange={(e) => setRegistration({ ...registration, username: e.target.value })} /></label>
-            <label>Password<input required type="password" value={registration.password} onChange={(e) => setRegistration({ ...registration, password: e.target.value })} /></label>
-            <label>Konfirmasi password<input required type="password" value={registration.passwordConfirm} onChange={(e) => setRegistration({ ...registration, passwordConfirm: e.target.value })} /></label>
-            <button className="auth-submit" disabled={busy}>{busy ? 'Memproses...' : 'Daftar akun'}</button>
+            <label>Username<input required maxLength={150} autoComplete="username" value={registration.username} onChange={(e) => setRegistration({ ...registration, username: e.target.value })} aria-describedby="registration-username-hint" /></label>
+            <p id="registration-username-hint" className={`auth-field-hint${registration.username && !usernameValid ? ' is-invalid' : ''}`}>{registration.username && !usernameValid ? 'Gunakan huruf, angka, atau karakter @ . + - _ (maksimal 150 karakter).' : 'Gunakan huruf, angka, atau karakter @ . + - _.'}</p>
+            <label>Password<input required type={passwordVisible ? 'text' : 'password'} value={registration.password} onChange={(e) => setRegistration({ ...registration, password: e.target.value })} /></label>
+            <div className="password-requirements" aria-label="Persyaratan password">
+              <span className="password-requirements-title">Persyaratan password</span>
+              <ul>{passwordChecks.map((check) => <li key={check.label} className={check.valid ? 'is-valid' : ''}>
+                <svg className="password-requirement-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" strokeWidth="1.5" />{check.valid && <path d="m6 10 2.5 2.5L14 7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />}</svg>
+                {check.label}
+              </li>)}</ul>
+            </div>
+            <label>Konfirmasi password<input required type={passwordVisible ? 'text' : 'password'} value={registration.passwordConfirm} onChange={(e) => setRegistration({ ...registration, passwordConfirm: e.target.value })} aria-describedby="registration-confirmation-feedback" /></label>
+            <p id="registration-confirmation-feedback" className={`auth-field-hint${confirmationStarted ? (confirmationMatches ? ' is-valid' : ' is-invalid') : ''}`} aria-live="polite">{confirmationStarted ? (confirmationMatches ? 'Password cocok.' : 'Konfirmasi password tidak cocok.') : ''}</p>
+            <label className="password-visibility"><input type="checkbox" checked={passwordVisible} onChange={(e) => setPasswordVisible(e.target.checked)} /> Tampilkan password</label>
+            <button className="auth-submit" disabled={!canRegister}>{busy ? 'Memproses...' : 'Daftar akun'}</button>
             <button type="button" className="auth-switch" onClick={() => { setShowRegister(false); navigateApp('login'); setMessage('') }}>Sudah punya akun? Masuk</button>
           </form> : <form onSubmit={handleLogin} className="stack-form">
             <label>Username<input required value={login.username} onChange={(e) => setLogin({ ...login, username: e.target.value })} /></label>
-            <label>Password<input required type="password" value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} /></label>
+            <label>Password<input required type={passwordVisible ? 'text' : 'password'} value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} /></label>
+            <label className="password-visibility"><input type="checkbox" checked={passwordVisible} onChange={(e) => setPasswordVisible(e.target.checked)} /> Tampilkan password</label>
             <button className="auth-submit" disabled={busy}>{busy ? 'Memproses...' : 'Masuk ke aplikasi'}</button>
             <button type="button" className="auth-switch" onClick={() => { setShowRegister(true); navigateApp('register'); setMessage('') }}>Belum punya akun? Daftar</button>
           </form>}
-          {message && <p className="notice error">{message}</p>}
+          {message && <p className={`notice ${message === 'Akun berhasil dibuat. Silakan masuk.' ? 'success' : 'error'}`} role="alert">{message}</p>}
           <p className="auth-footnote">Workspace privat untuk analisis dokumen akademik.</p>
         </section>
       </main>
@@ -884,15 +937,14 @@ function App() {
         <div className="dashboard-ambient-orb dashboard-orb-orange" aria-hidden="true" />
         <div className="dashboard-ambient-orb dashboard-orb-blue" aria-hidden="true" />
         <nav className="dashboard-reference-nav">
-          <div
+          <button type="button"
             className="dashboard-reference-brand"
             onClick={() => navigateApp('landing')}
-            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '10px' }}
             title="Klik untuk kembali ke Beranda (Tampilan Awal)"
           >
             <img className="brand-image dashboard-reference-logo" src={logo} alt="Logo AntiKopas" />
             <span>Anti<span>Kopas</span></span>
-          </div>
+          </button>
           <div className="dashboard-reference-actions">
             <button
               type="button"
@@ -917,18 +969,18 @@ function App() {
           <div className="dashboard-reference-grid">
             <section className="dashboard-reference-card">
               <div className="dashboard-reference-card-heading"><h2>Panel administrator</h2><LineIcon type="lock" /></div>
-              <p className="muted">Buka Django Admin untuk mengelola data AntiKopas sesuai hak akses akun.</p>
-              <a href={adminUrl} target="_blank" rel="noopener noreferrer" className="hero-button" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none', marginTop: '16px' }}>
+              <p className="muted">Kelola data AntiKopas sesuai hak akses akun Anda.</p>
+              <a href={adminUrl} target="_blank" rel="noopener noreferrer" className="hero-button admin-panel-link">
                 Buka panel administrator <span aria-hidden="true">↗</span>
               </a>
-              <p className="muted" style={{ marginTop: '16px' }}>Django Admin menggunakan sesi login sendiri. Jika diminta, masuk kembali menggunakan akun administrator.</p>
+              <p className="muted admin-session-note">Panel pengelolaan mungkin meminta Anda masuk kembali.</p>
             </section>
             <section className="dashboard-reference-card">
               <div className="dashboard-reference-card-heading"><h2>Identitas akun</h2><LineIcon type="lock" /></div>
               <p><strong>Username:</strong> {currentUser.username}</p>
               <p><strong>Role:</strong> Administrator</p>
-              <p><strong>Hak akses:</strong> {currentUser.is_superuser ? 'Superuser' : 'Staff'}</p>
-              <p className="muted">Hak akses sebenarnya tetap ditentukan dan diperiksa oleh backend Django.</p>
+              <p><strong>Hak akses:</strong> {currentUser.is_superuser ? 'Pengelolaan penuh' : 'Pengelolaan terbatas'}</p>
+              <p className="muted">Tindakan yang tersedia mengikuti hak akses akun Anda.</p>
             </section>
           </div>
         </section>
@@ -941,15 +993,14 @@ function App() {
       <div className="dashboard-ambient-orb dashboard-orb-orange" aria-hidden="true" />
       <div className="dashboard-ambient-orb dashboard-orb-blue" aria-hidden="true" />
       <nav className="dashboard-reference-nav">
-        <div
+        <button type="button"
           className="dashboard-reference-brand"
           onClick={() => navigateApp('landing')}
-          style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '10px' }}
           title="Klik untuk kembali ke Beranda (Tampilan Awal)"
         >
           <img className="brand-image dashboard-reference-logo" src={logo} alt="Logo AntiKopas" />
           <span>Anti<span>Kopas</span></span>
-        </div>
+        </button>
         <div className="dashboard-reference-actions">
           <button
             type="button"
@@ -967,21 +1018,26 @@ function App() {
       <section className="dashboard-reference-main">
         <div className="dashboard-reference-intro">
           <span>Dashboard</span>
-          <h1>Periksa dokumen akademik</h1>
-          <p>Unggah file untuk mendapatkan analisis kemiripan dan laporan.</p>
+          <h1>Ruang pemeriksaan</h1>
+          <p>Mulai dari naskah, lalu baca setiap indikasi bersama bukti sumbernya.</p>
         </div>
-        <div className="dashboard-reference-grid">
+        {stats && <section className="dashboard-reference-stats" aria-label="Ringkasan aktivitas">
+          <div><strong>{stats.total_analyses}</strong><span>Total pemeriksaan</span></div>
+          <div><strong>{stats.completed_analyses}</strong><span>Selesai</span></div>
+          <div><strong>{stats.processing_analyses}</strong><span>Diproses</span></div>
+          <div><strong>{Number(stats.completed_analyses) > 0 && Number.isFinite(Number(stats.average_similarity)) ? `${Number(stats.average_similarity).toFixed(2)}%` : '—'}</strong><span>{Number(stats.completed_analyses) > 0 ? 'Rata-rata cakupan indikasi' : 'Belum ada hasil'}</span></div>
+        </section>}
+        <div className="dashboard-reference-grid dashboard-user-grid">
           <div className="dashboard-reference-left-column">
           <form className="dashboard-reference-card dashboard-reference-upload" onSubmit={handleUpload}>
-            <div className="dashboard-reference-card-heading"><h2>Analisis baru</h2><LineIcon type="file" /></div>
+            <div className="dashboard-reference-card-heading"><div><h2>Periksa dokumen baru</h2><p>Siapkan judul dan berkas untuk memulai pemeriksaan.</p></div><LineIcon type="file" /></div>
 
             <div className="retention-warning">
               <span className="retention-warning-icon">!</span>
               <div>
                 <strong>Hasil disimpan sementara{retentionLabel}</strong>
                 <p>
-                  Dokumen, hasil analisis, dan laporan PDF akan dihapus otomatis setelah masa penyimpanan berakhir.
-                  Unduh laporan setelah analisis selesai agar hasil tetap tersimpan di perangkat Anda.
+                  Dokumen, hasil, dan PDF dihapus otomatis setelah masa penyimpanan. Unduh laporan setelah pemeriksaan selesai.
                 </p>
               </div>
             </div>
@@ -989,6 +1045,13 @@ function App() {
             <label className="dashboard-reference-label">Judul dokumen
               <span className="dashboard-reference-title-input"><input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Contoh: Analisis Kuantitatif Mikrobiologi" /><LineIcon type="pencil" /></span>
             </label>
+            <fieldset className="quote-setting">
+              <legend>Pengaturan pemeriksaan</legend>
+              <label className="quote-setting-control">
+                <span><strong>Kecualikan kutipan</strong><small>Bagian teks yang teridentifikasi sebagai kutipan tidak disertakan dalam pemeriksaan.</small></span>
+                <input type="checkbox" role="switch" checked={form.excludeQuotes} disabled={analysisBusy} onChange={(event) => setForm({ ...form, excludeQuotes: event.target.checked })} />
+              </label>
+            </fieldset>
             <div className="dashboard-reference-label dashboard-reference-file-label">
               <span>File dokumen</span>
               {form.file ? (
@@ -997,7 +1060,7 @@ function App() {
                     <span className="dashboard-selected-file-icon"><LineIcon type="file" /></span>
                     <div>
                       <strong>{form.file.name}</strong>
-                      <small>{(form.file.size / (1024 * 1024)).toFixed(2)} MB · File siap dianalisis</small>
+                      <small className={fileIssue ? 'file-error' : ''}>{(form.file.size / (1024 * 1024)).toFixed(2)} MB · {fileIssue || 'Siap diperiksa'}</small>
                     </div>
                   </div>
                   <div className="dashboard-selected-file-actions">
@@ -1031,11 +1094,11 @@ function App() {
                   />
                   <span className="dashboard-reference-upload-icon"><LineIcon type="upload" /></span>
                   <strong>Tarik & lepas file di sini, atau <u>Cari file</u></strong>
-                  <small>Mendukung format PDF & Word (.docx)</small>
+                  <small>PDF atau DOCX · maksimal 25 MB</small>
                 </label>
               )}
             </div>
-            <button className="dashboard-reference-submit" disabled={analysisBusy}>{analysisBusy ? 'Menganalisis...' : <>Mulai analisis <LineIcon type="search" /></>}</button>
+            <button className="dashboard-reference-submit" disabled={analysisBusy || Boolean(fileIssue)}>{analysisBusy ? 'Menganalisis...' : <>Mulai pemeriksaan <LineIcon type="search" /></>}</button>
             {(analysisBusy || analysisProgress > 0) && <AnalysisProgress active={analysisBusy} completed={analysisProgress === 100} />}
             {message && <p className="notice">{message}</p>}
           </form>
@@ -1046,7 +1109,7 @@ function App() {
               <div className="dashboard-process-list">
                 <div className="dashboard-process-item"><b>1</b><div><strong>Baca dokumen</strong><span>Menyiapkan isi dokumen.</span></div></div>
                 <div className="dashboard-process-item"><b>2</b><div><strong>Cari sumber akademik</strong><span>Menelusuri sumber yang relevan.</span></div></div>
-                <div className="dashboard-process-item"><b>3</b><div><strong>Periksa kemiripan semantik</strong><span>Membandingkan makna dan konteks.</span></div></div>
+                <div className="dashboard-process-item"><b>3</b><div><strong>Bandingkan isi</strong><span>Menemukan bagian yang perlu ditinjau.</span></div></div>
                 <div className="dashboard-process-item"><b>4</b><div><strong>Siapkan hasil</strong><span>Menyusun ringkasan dan laporan.</span></div></div>
               </div>
             </section>
@@ -1065,7 +1128,7 @@ function App() {
 
           <section className="dashboard-reference-card dashboard-reference-history">
             <div className="dashboard-reference-card-heading"><h2>Riwayat analisis</h2><button className="dashboard-reference-refresh" onClick={() => { loadAnalyses(); loadStats() }}><LineIcon type="refresh" /> Muat ulang</button></div>
-            <div className="dashboard-reference-filters"><input value={historyQuery} onChange={(e) => { setHistoryQuery(e.target.value); setHistoryMeta({ ...historyMeta, page: 1 }) }} placeholder="Cari judul analisis..." /><select value={historyStatus} onChange={(e) => { setHistoryStatus(e.target.value); setHistoryMeta({ ...historyMeta, page: 1 }) }}><option value="">Semua status</option><option value="processing">Diproses</option><option value="completed">Selesai</option><option value="failed">Gagal</option></select></div>
+            <div className="dashboard-reference-filters"><label>Cari dokumen<input value={historyQuery} onChange={(e) => { setHistoryQuery(e.target.value); setHistoryMeta({ ...historyMeta, page: 1 }) }} placeholder="Judul analisis" /></label><label>Status<select value={historyStatus} onChange={(e) => { setHistoryStatus(e.target.value); setHistoryMeta({ ...historyMeta, page: 1 }) }}><option value="">Semua status</option><option value="processing">Diproses</option><option value="completed">Selesai</option><option value="failed">Gagal</option></select></label></div>
             {analyses.length === 0 ? (
               <div className="dashboard-reference-empty">
                 <div className="dashboard-reference-empty-art">
@@ -1092,6 +1155,8 @@ function App() {
 
                     <div className="history-item-main">
                       <strong>{item.title}</strong>
+                      {item.created_at && <time dateTime={item.created_at}>{new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(item.created_at))}</time>}
+                      <small>Kutipan: {item.exclude_quotes === false ? 'Disertakan' : 'Dikecualikan'}</small>
                       <span className={`history-status history-status-${item.status}`}>
                         {item.status === 'completed'
                           ? 'Selesai'
@@ -1102,12 +1167,13 @@ function App() {
                     </div>
 
                     {item.status === 'completed' ? (
-                      <b className={`history-score${Number(item.similarity_index) < 20 ? ' history-score-clean' : ''}`}>
-                        {Number(item.similarity_index).toFixed(2)}%
-                      </b>
+                      <div className="history-coverage"><b className="history-score">{Number(item.similarity_index).toFixed(2)}%</b><span>Cakupan indikasi</span></div>
                     ) : <span aria-label="Skor tidak tersedia">—</span>}
 
-                    <div className="history-actions">
+                    <details className="history-actions">
+                      <summary>Tindakan <LineIcon type="more" /></summary>
+                      <div className="history-action-list">
+                      <button type="button" className="history-action" onClick={() => handleRename(item)} aria-label={`Ubah judul ${item.title}`}>Ubah judul</button>
                       {item.report_url && (
                         <>
                           <button
@@ -1136,7 +1202,8 @@ function App() {
                       >
                         Hapus
                       </button>
-                    </div>
+                      </div>
+                    </details>
                   </div>
                 ))}
               </div>
@@ -1144,37 +1211,13 @@ function App() {
             {historyMeta.totalPages > 1 && <div className="dashboard-reference-pagination"><button disabled={historyMeta.page <= 1} onClick={() => setHistoryMeta({ ...historyMeta, page: historyMeta.page - 1 })}>Sebelumnya</button><span>Halaman {historyMeta.page} dari {historyMeta.totalPages}</span><button disabled={historyMeta.page >= historyMeta.totalPages} onClick={() => setHistoryMeta({ ...historyMeta, page: historyMeta.page + 1 })}>Berikutnya</button></div>}
           </section>
         </div>
-        {stats && (
-          <section className="dashboard-reference-stats">
-            <div>
-              <strong>{stats.total_analyses}</strong>
-              <span>Total analisis</span>
-            </div>
-            <div>
-              <strong>{stats.completed_analyses}</strong>
-              <span>Selesai</span>
-            </div>
-            <div>
-              <strong>{stats.processing_analyses}</strong>
-              <span>Diproses</span>
-            </div>
-            <div>
-              <strong>{Number(stats.average_similarity).toFixed(2)}%</strong>
-              <span>Rata-rata kemiripan</span>
-            </div>
-          </section>
-        )}
-
         {result && (
           <section className="panel result">
             <div>
-              <p className="eyebrow">HASIL TERBARU</p>
+              <p className="result-context">Hasil terbaru · perlu tinjauan manual</p>
               <h2>{result.title}</h2>
-
-              <div className="score">
-                {Number(result.similarity_index).toFixed(2)}
-                <span>%</span>
-              </div>
+              <p className="quote-result">Kutipan: {result.exclude_quotes === false ? 'Disertakan' : 'Dikecualikan'} · Kutipan yang disertakan tidak otomatis dianggap plagiarisme.</p>
+              <div className="result-overview"><div><span className="result-metric-label">Cakupan indikasi kemiripan</span><div className="score" aria-label="Cakupan indikasi kemiripan">{Number(result.similarity_index).toFixed(2)}<span>%</span></div><small>Bukan persentase plagiarisme.</small></div><div className="result-interpretation"><strong>Makna klaim belum dipastikan</strong><p>Periksa bagian yang ditandai bersama sumbernya. Angka ini tidak menentukan apakah klaim setara atau karya melanggar aturan akademik.</p></div></div>
 
               <p className="muted">
                 {result.diagnostic_code === 'no_eligible_segments'
@@ -1184,21 +1227,21 @@ function App() {
                     : result.diagnostic_code === 'no_sources'
                       ? 'Belum ditemukan sumber akademik yang memenuhi kriteria untuk dibandingkan.'
                       : Number(result.similarity_index) > 0
-                        ? 'Ditemukan kecocokan semantik dengan sumber akademik. Tinjau daftar sumber dan laporan untuk melihat konteks kemiripannya.'
-                        : 'Tidak ditemukan kecocokan yang memenuhi kriteria pemeriksaan pada sumber akademik yang berhasil ditelusuri.'}
+                        ? 'Ada bagian yang terindikasi mirip dengan sumber akademik. Bandingkan cuplikan dan konteksnya sebelum menarik kesimpulan.'
+                        : 'Belum ada bagian yang ditandai dari sumber yang berhasil diperiksa. Hasil ini tidak menjamin dokumen bebas kemiripan.'}
               </p>
 
               {result.source_similarities?.length > 0 && (
                 <div className="source-summary">
                   <div className="source-summary-header">
-                    <h3>Sumber yang cocok</h3>
+                    <h3>Sumber untuk ditinjau</h3>
                     <span className="source-summary-count">
-                      {Math.min(result.source_similarities.length, 5)} dari {result.source_similarities.length} sumber
+                      {result.source_similarities.length} sumber
                     </span>
                   </div>
 
                   <div className="source-summary-list">
-                    {result.source_similarities.slice(0, 5).map((source, idx) => (
+                    {result.source_similarities.map((source, idx) => (
                       <div
                         className="source-summary-item"
                         key={source.openalex_id || source.doi || source.title || idx}
@@ -1209,7 +1252,7 @@ function App() {
                             <strong title={source.title}>{source.title}</strong>
                             <div className="source-summary-meta">
                               <span className="source-match-badge">
-                                Cakupan kecocokan: <b>{Number(source.similarity_percentage).toFixed(2)}%</b>
+                                Cakupan indikasi: <b>{Number(source.similarity_percentage).toFixed(2)}%</b>
                               </span>
                             </div>
                           </div>
@@ -1244,17 +1287,11 @@ function App() {
                   </div>
                 </div>
               )}
+              <EvidenceList chunks={result.chunks} />
             </div>
 
             {result.report_url && (
-              <div
-                style={{
-                  display: 'flex',
-                  gap: '10px',
-                  flexWrap: 'wrap',
-                  marginTop: '20px',
-                }}
-              >
+              <div className="result-actions">
                 <button
                   type="button"
                   className="button"
@@ -1286,6 +1323,33 @@ function App() {
   )
 }
 
+function EvidenceList({ chunks }) {
+  const conflictNames = {
+    angka: 'angka',
+    negasi: 'kata penyangkalan',
+    populasi: 'populasi',
+    objek: 'objek yang dibahas',
+    outcome: 'hasil',
+    arah_efek: 'arah pengaruh',
+    cakupan: 'cakupan',
+  }
+  const evidence = (chunks || []).flatMap((chunk) => (chunk.matches || []).filter((match) => match.matched).map((match, index) => ({ chunk, match, key: `${chunk.chunk_index}-${index}` })))
+  if (!evidence.length) return <p className="evidence-empty">Pasangan cuplikan tidak tersedia untuk hasil ini. Buka PDF untuk melihat rincian pemeriksaan yang tersedia.</p>
+  return <section className="evidence-section" aria-labelledby="evidence-heading">
+    <div className="source-summary-header"><h3 id="evidence-heading">Pasangan cuplikan</h3><span className="source-summary-count">{evidence.length} pasangan bukti</span></div>
+    {evidence.map(({ chunk, match, key }) => <article className="evidence-pair" key={key}>
+      <div className="evidence-pair-head"><strong>{match.title || 'Sumber akademik'}</strong><span>{match.text_scope === 'fulltext' ? 'Teks sumber' : 'Ringkasan sumber'}</span></div>
+      <div className="evidence-columns"><div><span>Bagian dokumen · {Number(chunk.chunk_index) + 1}</span><p>{chunk.chunk_text || 'Cuplikan tidak tersedia.'}</p></div><div><span>Cuplikan sumber</span><p>{match.source_excerpt || 'Cuplikan sumber tidak tersedia.'}</p></div></div>
+      <div className="evidence-review">
+        <strong>Periksa makna dan konteks</strong>
+        <p>{match.claim_conflicts?.length > 0 ? `Ada indikasi perbedaan pada ${match.claim_conflicts.map((value) => conflictNames[value] || 'aspek klaim').join(' dan ')}. Baca kedua cuplikan untuk memastikannya.` : 'Belum ada perbedaan khusus yang ditandai. Kesetaraan klaim tetap perlu dibaca langsung.'}</p>
+        <span>{match.review_suggested ? 'Tinjauan manual disarankan' : 'Kesetaraan klaim belum dinilai'}</span>
+        {match.url && <a href={match.url} target="_blank" rel="noreferrer">Buka sumber pembanding ↗</a>}
+      </div>
+    </article>)}
+  </section>
+}
+
 function LineIcon({ type }) {
   const paths = {
     file: <><rect x="6" y="3" width="12" height="18" rx="2" /><path d="M14 3v5h5M9 12h6M9 16h6" /></>,
@@ -1298,6 +1362,7 @@ function LineIcon({ type }) {
     archive: <><path d="M4 7h16v13H4z" /><path d="M3 4h18v3H3zM9 11h6M9 15h6" /></>,
     shield: <><path d="M12 3 20 6v5c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V6l8-3Z" /><path d="m8.5 12 2.3 2.3 4.8-5" /></>,
     folder: <><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></>,
+    more: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
     lock: <><rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2" /></>,
     chart: <><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M7 17v-4M12 17V8M17 17v-7M6 17h12" /></>,
     moon: <><path d="M20.5 15.2A8.5 8.5 0 0 1 8.8 3.5 8.5 8.5 0 1 0 20.5 15.2Z" /></>,
@@ -1334,25 +1399,29 @@ function LandingPage({ theme, onToggleTheme, onStart, token }) {
 
       <section className="landing-hero" id="top">
         <div className="hero-copy">
-          <p className="landing-kicker">RUANG KERJA AKADEMIK DIGITAL</p>
-          <h1>Temukan kemiripan.<br /><em>Jaga orisinalitas.</em></h1>
-          <p className="hero-description">Analisis dokumen akademik dengan alur yang sederhana, hasil yang transparan, dan laporan yang siap digunakan.</p>
+          <h1>Baca kemiripan<br />dalam <em>konteksnya.</em></h1>
+          <p className="hero-description">AntiKopas membantu Anda menemukan bagian dokumen yang perlu ditinjau, membandingkannya dengan sumber akademik, dan menyimpan bukti dalam laporan.</p>
           <div className="hero-actions"><button className="hero-button" onClick={onStart}>{token ? 'Buka Dashboard' : 'Mulai pemeriksaan'} <span className="hero-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M6 18 17 7M9 7h8v8" /></svg></span></button><a href="#cara-kerja" className="hero-secondary">Lihat cara kerja</a></div>
           <div className="hero-proof"><span className="proof-dot"></span><span>PDF & DOCX</span><span className="proof-divider">•</span><span>Berbasis sumber akademik</span></div>
         </div>
-        <div className="hero-art"><img className="hero-illustration" src={theme === 'dark' ? heroIllustrationDark : heroIllustration} alt="Ilustrasi analisis kemiripan dokumen" /></div>
+        <div className="hero-art" aria-label="Ilustrasi alur pembacaan bukti">
+          <span className="hero-example-label">Ilustrasi alur · bukan hasil analisis</span>
+          <div className="hero-document"><span>01 / DOKUMEN</span><strong>Bagian yang diperiksa</strong><p>Cuplikan dari naskah Anda ditempatkan berdampingan dengan sumber pembanding.</p><div className="hero-highlight">Teks yang terindikasi mirip dibaca bersama konteksnya.</div></div>
+          <div className="hero-source"><span>02 / SUMBER</span><strong>Bukti pembanding</strong><p>Judul, cuplikan, dan asal sumber membantu peninjauan.</p><div className="hero-source-footer">Indikasi kemiripan <LineIcon type="search" /></div></div>
+          <div className="hero-review">03 / TINJAU MANUAL <LineIcon type="evidence" /></div>
+        </div>
       </section>
 
-      <section className="trust-strip"><span>Dirancang untuk penulis akademik</span><b>Draft</b><b>Research</b><b>Review</b><b>Report</b></section>
+      <section className="trust-strip"><span>Dari naskah ke bukti yang dapat dibaca</span><b>PDF & DOCX</b><b>Sumber akademik</b><b>Laporan PDF</b></section>
 
       <AlurRingkas />
 
       <section className="landing-section feature-section" id="fitur">
-        <div className="feature-intro"><p className="landing-kicker">DIBUAT UNTUK KERJA YANG SERIUS</p><h2>Lebih dari sekadar<br /><em>angka persentase.</em></h2><div className="feature-visual"><img src={gambar6} alt="Visual dokumen dan sumber kemiripan" /></div></div>
-        <div className="feature-list"><article><span><LineIcon type="evidence" /></span><div><h3>Evidence-first</h3><p>Hasil dilengkapi potongan sumber agar angka dapat dipahami dan ditinjau.</p></div></article><article><span><LineIcon type="archive" /></span><div><h3>Rapi sejak awal</h3><p>Riwayat analisis tersimpan teratur dan report dapat dibuka kembali.</p></div></article><article id="keamanan"><span><LineIcon type="shield" /></span><div><h3>Workspace privat</h3><p>Akses dibatasi akun pengguna dan dokumen tidak masuk repository publik.</p></div></article></div>
+        <div className="feature-intro"><h2>Angka membuka<br /><em>pertanyaan.</em><br />Bukti memberi konteks.</h2><p>Indikasi kemiripan membantu memilih bagian yang perlu dibaca. Kesetaraan klaim dan keputusan akademik tetap memerlukan tinjauan manusia.</p></div>
+        <div className="feature-list"><article><span><LineIcon type="evidence" /></span><div><h3>Bukti yang terbaca</h3><p>Cuplikan dokumen dan sumber ditampilkan berdampingan agar hasil mudah ditinjau.</p></div></article><article><span><LineIcon type="archive" /></span><div><h3>Rapi sejak awal</h3><p>Riwayat pemeriksaan tersimpan dan laporan dapat dibuka kembali selama masa penyimpanan.</p></div></article><article id="keamanan"><span><LineIcon type="shield" /></span><div><h3>Ruang kerja pribadi</h3><p>Riwayat pemeriksaan hanya dapat diakses oleh pemilik akun yang berwenang.</p></div></article></div>
       </section>
 
-      <section className="landing-cta"><div className="cta-deco cta-doc"><img className="cta-doc-image" src={gambar4} alt="Dokumen akademik terlindungi" /></div><div className="cta-content"><p className="landing-kicker">SIAP MEMULAI?</p><h2>Jadikan pemeriksaan akademik<br /><em>lebih tenang dan terukur.</em></h2><button className="hero-button" onClick={onStart}>{token ? 'Buka Dashboard' : 'Masuk ke workspace'} <span className="hero-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M6 18 17 7M9 7h8v8" /></svg></span></button></div><div className="cta-deco cta-chart"><img className="cta-chart-image" src={gambar5} alt="Grafik analisis akademik" /></div></section>
+      <section className="landing-cta"><div className="cta-content"><h2>Mulai dari dokumen.<br /><em>Berakhir dengan pemahaman.</em></h2><p>Gunakan hasil sebagai bahan peninjauan, bukan vonis otomatis terhadap karya akademik.</p><button className="hero-button" onClick={onStart}>{token ? 'Buka Dashboard' : 'Masuk ke workspace'} <span className="hero-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill=""><path d="M6 18 17 7M9 7h8v8" /></svg></span></button></div></section>
       <footer className="landing-footer"><strong>AntiKopas</strong><span>Academic similarity workspace</span><span>© 2026</span></footer>
     </main>
   )
@@ -1361,7 +1430,7 @@ function LandingPage({ theme, onToggleTheme, onStart, token }) {
 function AlurRingkas() {
   const steps = [
     { number: '01', image: alurStep1, alt: 'Unggah dokumen', title: 'Unggah dokumen', description: 'Masukkan file PDF atau DOCX dan beri judul agar pemeriksaan mudah dilacak.' },
-    { number: '02', image: alurStep2, alt: 'Mesin menganalisis', title: 'Mesin menganalisis', description: 'Mesin AI membaca segmen dokumen dan membandingkannya dengan sumber akademik.' },
+    { number: '02', image: alurStep2, alt: 'Dokumen dibandingkan', title: 'Bandingkan sumber', description: 'Bagian dokumen dibandingkan dengan sumber akademik yang ditemukan.' },
     { number: '03', image: alurStep3, alt: 'Pahami hasilnya', title: 'Pahami hasilnya', description: 'Lihat indeks kemiripan, bukti sumber, riwayat, dan unduh laporan PDF.' },
   ]
 
@@ -1369,8 +1438,7 @@ function AlurRingkas() {
     <section className="alur-ringkas" id="cara-kerja">
       <div className="alur-ringkas-inner">
         <div className="alur-ringkas-header">
-          <span>Alur yang ringkas</span>
-          <h2>Dari dokumen ke<br /><strong>insight dalam tiga langkah.</strong></h2>
+          <h2>Dari dokumen ke<br /><strong>bukti dalam tiga langkah.</strong></h2>
         </div>
         <div className="alur-ringkas-grid">
           <FlowArrow className="alur-arrow-one" curve="down" />

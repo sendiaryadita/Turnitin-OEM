@@ -11,7 +11,7 @@ function friendlyAnalysisStage(stage) {
   if (normalized.includes('sitasi')) return 'Memeriksa sitasi'
   if (normalized.includes('laporan') || normalized.includes('report')) return 'Menyiapkan laporan'
   if (normalized.includes('cross') || normalized.includes('academic') || normalized.includes('validasi')) {
-    return 'Memvalidasi kecocokan semantik'
+    return 'Membandingkan bagian dokumen'
   }
   if (normalized.includes('full text') || normalized.includes('fulltext') || normalized.includes('pdf jurnal')) {
     return 'Memeriksa isi sumber akademik'
@@ -25,11 +25,22 @@ function friendlyAnalysisStage(stage) {
   if (['dokumen', 'membaca', 'preprocess', 'persiapan'].some((term) => normalized.includes(term))) {
     return 'Membaca dan menyiapkan dokumen'
   }
-  return value
+  return 'Pemeriksaan sedang berlangsung'
+}
+
+function progressStep(stage) {
+  const value = String(stage || '').toLowerCase()
+  if (value.includes('selesai')) return 5
+  if (value.includes('laporan') || value.includes('report')) return 4
+  if (['cross', 'academic', 'validasi', 'embedding', 'bge', 'membandingkan', 'semantik', 'sitasi'].some((term) => value.includes(term))) return 3
+  if (['openalex', 'literatur', 'sumber', 'fulltext', 'full text', 'jurnal'].some((term) => value.includes(term))) return 2
+  if (['dokumen', 'membaca', 'preprocess', 'persiapan', 'ekstraksi'].some((term) => value.includes(term))) return 1
+  if (value.includes('upload') || value.includes('mengirim')) return 0
+  return -1
 }
 
 const AnalysisProgress = memo(function AnalysisProgress({ active, completed }) {
-  const [progress, setProgress] = useState({ percent: 0, stage: 'Mengirim dokumen' })
+  const [progress, setProgress] = useState({ percent: 0, stage: 'Mengirim dokumen', step: 0 })
 
   useEffect(() => {
     if (!active || completed) return undefined
@@ -46,13 +57,14 @@ const AnalysisProgress = memo(function AnalysisProgress({ active, completed }) {
         if (!cancelled && job) {
           const incoming = Number(job.progress_percent)
           const stage = friendlyAnalysisStage(job.progress_stage)
+          const step = progressStep(job.progress_stage)
           setProgress((current) => {
             const percent = Number.isFinite(incoming)
               ? Math.max(current.percent, Math.min(incoming, 99))
               : current.percent
-            return current.percent === percent && current.stage === stage
+            return current.percent === percent && current.stage === stage && current.step === step
               ? current
-              : { percent, stage }
+              : { percent, stage, step }
           })
         }
       } catch {
@@ -78,6 +90,8 @@ const AnalysisProgress = memo(function AnalysisProgress({ active, completed }) {
   }, [active, completed])
 
   const percent = completed ? 100 : progress.percent
+  const steps = ['Unggah', 'Ekstraksi teks', 'Pencarian sumber', 'Analisis kemiripan', 'Penyusunan hasil']
+  const activeStep = completed ? steps.length : progress.step
   return (
     <div className="analysis-loading" role="status" aria-live="polite">
       <div className="loading-heading">
@@ -89,7 +103,10 @@ const AnalysisProgress = memo(function AnalysisProgress({ active, completed }) {
       <div className="loading-track" role="progressbar" aria-label="Progres analisis" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
         <i style={{ transform: `scaleX(${percent / 100})` }} />
       </div>
-      <small>{completed ? 'Analisis berhasil diselesaikan.' : 'Progress mengikuti tahapan pemeriksaan yang sedang dikerjakan.'}</small>
+      <ol className="analysis-steps" aria-label="Tahapan pemeriksaan">
+        {steps.map((step, index) => <li className={index < activeStep ? 'is-complete' : index === activeStep ? 'is-current' : ''} key={step} aria-current={index === activeStep ? 'step' : undefined}><span>{index < activeStep ? '✓' : index + 1}</span>{step}</li>)}
+      </ol>
+      <small>{completed ? 'Pemeriksaan selesai. Baca bukti sebelum menarik kesimpulan.' : 'Pemeriksaan dapat membutuhkan beberapa menit. Anda dapat menunggu di halaman ini.'}</small>
     </div>
   )
 })

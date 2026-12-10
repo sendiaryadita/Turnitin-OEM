@@ -22,6 +22,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR / '.env')
 
+# Tujuan tombol Website pada Django Admin. Dapat diganti pada deployment.
+FRONTEND_URL = (os.getenv('FRONTEND_URL') or 'http://localhost:5173').strip().rstrip('/')
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
@@ -213,6 +216,9 @@ AUTH_PASSWORD_VALIDATORS = [
     },
     {
         'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator',
+    },
+    {
+        'NAME': 'detector.password_validators.PasswordCharacterValidator',
     },
 ]
 
